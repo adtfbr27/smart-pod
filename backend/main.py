@@ -304,6 +304,7 @@ async def get_health() -> dict[str, Any]:
         "ml_loaded": ml_service.is_loaded,
         "mqtt_disabled": DISABLE_MQTT,
         "mqtt_connected": mqtt_worker.connected,
+        "mqtt_transport": mqtt_worker.transport,
         "mqtt_broker": f"{MQTT_BROKER}:{MQTT_PORT}",
         "mqtt_last_message_at": mqtt_worker.last_message_at,
         "mqtt_last_error": mqtt_worker.last_error,

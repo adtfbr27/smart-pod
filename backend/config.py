@@ -18,6 +18,9 @@ BENCHMARK_PATH: Path = BACKEND_DIR / "ml_benchmark_actual.json"
 
 MQTT_BROKER: str = os.getenv("MQTT_BROKER", "broker.hivemq.com")
 MQTT_PORT: int = int(os.getenv("MQTT_PORT", "1883"))
+MQTT_TRANSPORT: str = os.getenv("MQTT_TRANSPORT", "tcp").strip().lower()
+MQTT_WS_PATH: str = os.getenv("MQTT_WS_PATH", "/mqtt").strip()
+MQTT_USE_TLS: bool = os.getenv("MQTT_USE_TLS", "0") == "1"
 MQTT_TOPIC_TELEMETRY: str = "iot/pod/telemetry"
 MQTT_TOPIC_STATUS: str = "iot/pod/status"
 DISABLE_MQTT: bool = os.getenv("DISABLE_MQTT", "0") == "1"

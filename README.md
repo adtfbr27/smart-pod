@@ -1,3 +1,13 @@
+---
+title: Smart Proof-of-Delivery
+emoji: 📦
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # Smart Proof-of-Delivery (Smart PoD)
 
 Two-Factor IoT Handover Verification System combining **ESP8266 WeMos D1 R1**, **RFID-RC522** (13.56 MHz / ISO 14443-A including 7-byte e-KTP), **u-blox Neo-6M GPS**, **MQTT (`broker.hivemq.com:1883`)**, **FastAPI + Haversine 50 m Geofence**, **Random Forest Delay Prediction**, and an installable **Mobile PWA GIS Dashboard**.
@@ -39,6 +49,15 @@ python -m venv .venv
 ```
 
 Open `http://localhost:8000` (API docs at `http://localhost:8000/docs`).
+
+## Deploy Free on Hugging Face Spaces (Docker, No Credit Card)
+
+1. Create a free account at [huggingface.co/join](https://huggingface.co/join).
+2. Create a new **Space** with SDK **Docker (Blank)** and hardware **CPU basic (2 vCPU, 16 GB RAM, Free)**.
+3. Push this repository (with `Dockerfile`, `requirements.txt`, `logistics_delivery_dataset.csv`, and `backend/`).
+   - Default Docker env uses encrypted MQTT over WebSockets (`wss://broker.hivemq.com:8884/mqtt`) so cloud firewalls don't block port `1883`.
+4. Optionally add `SEED_EKTP_UID` under Space **Settings → Variables and secrets**.
+5. Open `https://<username>-smart-pod.hf.space` on Chrome mobile and tap **Install App** to install the PWA.
 
 ## Deploy Free on Render.com (Blueprint)
 

@@ -15,6 +15,9 @@ from backend.config import (
     MQTT_PORT,
     MQTT_TOPIC_STATUS,
     MQTT_TOPIC_TELEMETRY,
+    MQTT_TRANSPORT,
+    MQTT_USE_TLS,
+    MQTT_WS_PATH,
 )
 
 logger = logging.getLogger("smart_pod.mqtt")
@@ -30,9 +33,15 @@ class MqttWorker:
         on_status: Callable[[dict[str, Any]], None],
         broker: str = MQTT_BROKER,
         port: int = MQTT_PORT,
+        transport: str = MQTT_TRANSPORT,
+        ws_path: str = MQTT_WS_PATH,
+        use_tls: bool = MQTT_USE_TLS,
     ) -> None:
         self.broker = broker
         self.port = port
+        self.transport = transport
+        self.ws_path = ws_path
+        self.use_tls = use_tls
         self._on_telemetry = on_telemetry
         self._on_status = on_status
 
@@ -49,8 +58,13 @@ class MqttWorker:
         self._client = mqtt.Client(
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
             client_id=client_id,
+            transport=self.transport,
             protocol=mqtt.MQTTv311,
         )
+        if self.transport == "websockets":
+            self._client.ws_set_options(path=self.ws_path)
+        if self.use_tls:
+            self._client.tls_set()
         self._client.reconnect_delay_set(min_delay=2, max_delay=15)
         self._client.on_connect = self._handle_connect
         self._client.on_disconnect = self._handle_disconnect

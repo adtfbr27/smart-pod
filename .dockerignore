@@ -1,0 +1,18 @@
+.git
+.venv
+venv
+__pycache__
+.pytest_cache
+backend/smart_pod.db
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/rf_model.joblib
+firmware
+Barang-Barang IoT
+*.pdf
+*.pptx
+*.docx
+Figure_*.png
+mermaid-*.png
+.agent
+.agents
