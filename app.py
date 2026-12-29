@@ -5,6 +5,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+# Disable Gradio 5/6 SSR Node proxy (otherwise HF Spaces binds port 7860 before Uvicorn)
+os.environ["GRADIO_SSR_MODE"] = "False"
+
 # Cloud defaults for Hugging Face Spaces (set before importing backend.config/main)
 os.environ.setdefault("MQTT_BROKER", "broker.hivemq.com")
 os.environ.setdefault("MQTT_PORT", "8884")
@@ -91,9 +94,17 @@ with gr.Blocks(title="Smart Proof-of-Delivery") as demo:
         outputs=out_box,
     )
 
-app = gr.mount_gradio_app(fastapi_app, demo, path="/gradio")
+try:
+    app = gr.mount_gradio_app(fastapi_app, demo, path="/gradio", ssr_mode=False)
+except TypeError:
+    app = gr.mount_gradio_app(fastapi_app, demo, path="/gradio")
 
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", os.getenv("GRADIO_SERVER_PORT", "7860")))
+    print(
+        f"[smart-pod] Starting Uvicorn on 0.0.0.0:{port} "
+        f"(GRADIO_SSR_MODE={os.getenv('GRADIO_SSR_MODE')})",
+        flush=True,
+    )
     uvicorn.run(app, host="0.0.0.0", port=port)
