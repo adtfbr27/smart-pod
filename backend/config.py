@@ -9,7 +9,7 @@ BASE_DIR: Path = Path(__file__).resolve().parent.parent
 BACKEND_DIR: Path = Path(__file__).resolve().parent
 
 DB_PATH: Path = Path(os.getenv("SMART_POD_DB_PATH", str(BACKEND_DIR / "smart_pod.db")))
-UPLOAD_DIR: Path = BACKEND_DIR / "uploads"
+UPLOAD_DIR: Path = Path(os.getenv("SMART_POD_UPLOAD_DIR", str(BACKEND_DIR / "uploads")))
 STATIC_DIR: Path = BACKEND_DIR / "static"
 
 DATASET_PATH: Path = BASE_DIR / "logistics_delivery_dataset.csv"
