@@ -1,0 +1,31 @@
+# Python / Virtual Environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Runtime database, uploads, and trained binary artifacts
+backend/smart_pod.db
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/rf_model.joblib
+
+# Firmware Wi-Fi credentials (keep secrets.example.h tracked)
+firmware/Smart_Proof_of_Delivery_NodeMCU/secrets.h
+
+# Local agent tooling
+.agent/
+.agents/
+
+# Temporary working files
+fetched_doc_*.txt
+c2_extracted.txt
+original_chapter1_gdoc.txt
+test_init.docx
+test_table_helper.*
+
+# Environment & OS files
+.env
+.DS_Store
+Thumbs.db

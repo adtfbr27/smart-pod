@@ -1,0 +1,65 @@
+{
+  "model_comparison": {
+    "Random Forest": {
+      "Accuracy": 83.0,
+      "Precision": 66.1,
+      "Recall": 73.58,
+      "F1_Score": 69.64,
+      "ROC_AUC": 0.8945,
+      "Confusion_Matrix": [
+        [
+          127,
+          20
+        ],
+        [
+          14,
+          39
+        ]
+      ]
+    },
+    "Decision Tree": {
+      "Accuracy": 83.5,
+      "Precision": 64.71,
+      "Recall": 83.02,
+      "F1_Score": 72.73,
+      "ROC_AUC": 0.9002,
+      "Confusion_Matrix": [
+        [
+          123,
+          24
+        ],
+        [
+          9,
+          44
+        ]
+      ]
+    },
+    "Logistic Regression": {
+      "Accuracy": 87.0,
+      "Precision": 78.72,
+      "Recall": 69.81,
+      "F1_Score": 74.0,
+      "ROC_AUC": 0.9298,
+      "Confusion_Matrix": [
+        [
+          137,
+          10
+        ],
+        [
+          16,
+          37
+        ]
+      ]
+    }
+  },
+  "feature_importance": {
+    "distance_km": 13.69,
+    "departure_hour": 17.57,
+    "is_rush_hour": 30.05,
+    "weather_code": 4.21,
+    "courier_avg_speed_kmh": 23.4,
+    "package_weight_kg": 11.07
+  },
+  "test_set_size": 200,
+  "train_set_size": 800
+}

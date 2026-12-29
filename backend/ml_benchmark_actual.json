@@ -1,0 +1,95 @@
+{
+  "generated_at": "2026-12-28T16:02:08.518764+00:00",
+  "dataset_path": "logistics_delivery_dataset.csv",
+  "dataset_size": 1000,
+  "train_set_size": 800,
+  "test_set_size": 200,
+  "delayed_count": 267,
+  "delayed_prevalence_pct": 26.7,
+  "test_delayed_count": 53,
+  "test_on_time_count": 147,
+  "feature_cols": [
+    "distance_km",
+    "departure_hour",
+    "is_rush_hour",
+    "weather_code",
+    "courier_avg_speed_kmh",
+    "package_weight_kg"
+  ],
+  "feature_labels": {
+    "distance_km": "Planned Route Distance (km)",
+    "departure_hour": "Departure Hour",
+    "is_rush_hour": "Rush Hour Flag",
+    "weather_code": "Weather Condition",
+    "courier_avg_speed_kmh": "Courier Avg Speed (km/h)",
+    "package_weight_kg": "Package Weight (kg)"
+  },
+  "primary_model": "Random Forest",
+  "model_comparison": {
+    "Random Forest": {
+      "accuracy": 83.5,
+      "precision": 63.16,
+      "recall": 90.57,
+      "f1_score": 74.42,
+      "roc_auc": 0.9018,
+      "cv_accuracy_mean": 84.0,
+      "cv_accuracy_std": 2.22,
+      "confusion_matrix": [
+        [
+          119,
+          28
+        ],
+        [
+          5,
+          48
+        ]
+      ]
+    },
+    "Decision Tree": {
+      "accuracy": 81.0,
+      "precision": 60.27,
+      "recall": 83.02,
+      "f1_score": 69.84,
+      "roc_auc": 0.889,
+      "cv_accuracy_mean": 83.62,
+      "cv_accuracy_std": 2.45,
+      "confusion_matrix": [
+        [
+          118,
+          29
+        ],
+        [
+          9,
+          44
+        ]
+      ]
+    },
+    "Logistic Regression": {
+      "accuracy": 82.5,
+      "precision": 61.25,
+      "recall": 92.45,
+      "f1_score": 73.68,
+      "roc_auc": 0.9284,
+      "cv_accuracy_mean": 84.62,
+      "cv_accuracy_std": 2.0,
+      "confusion_matrix": [
+        [
+          116,
+          31
+        ],
+        [
+          4,
+          49
+        ]
+      ]
+    }
+  },
+  "feature_importance": {
+    "is_rush_hour": 39.61,
+    "courier_avg_speed_kmh": 23.48,
+    "departure_hour": 15.75,
+    "distance_km": 9.44,
+    "package_weight_kg": 7.59,
+    "weather_code": 4.13
+  }
+}

@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Smart Proof-of-Delivery — GIS Operations Workbench</title>
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="theme-color" content="#1d4ed8" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Smart PoD" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 21s-6-5.35-6-10a6 6 0 1 1 12 0c0 4.65-6 10-6 10Z" />
+        <path d="m9.5 11 1.7 1.7 3.5-3.5" />
+      </svg>
+      <div class="brand-text">
+        <h1>Smart Proof-of-Delivery</h1>
+        <span class="brand-meta mono">WeMos D1 R1 &middot; RC522 &middot; Neo-6M</span>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="status-pill" id="pill-mqtt"><span class="dot"></span><span>MQTT</span></div>
+      <div class="status-pill" id="pill-device"><span class="dot"></span><span>Node: Unknown</span></div>
+      <div class="status-pill" id="pill-ws"><span class="dot"></span><span>WS</span></div>
+      <span class="active-chip mono" id="pill-order">ORD-2026-001</span>
+      <button class="btn btn-primary btn-sm hidden" id="btn-install-pwa" type="button">Install App</button>
+      <a class="btn btn-sm hide-mobile" href="/api/events/export/csv">Export CSV</a>
+    </div>
+  </header>
+
+  <main class="shell" data-mobile-view="map">
+    <!-- Unified 4-Cell Metric Strip -->
+    <section class="metric-strip mobile-slot-map" aria-label="Handover metrics">
+      <div class="metric-cell">
+        <div class="metric-label">Handovers</div>
+        <div class="metric-value tabular" id="kpi-total">0</div>
+        <div class="metric-note">Recorded RFID taps</div>
+      </div>
+      <div class="metric-cell">
+        <div class="metric-label">Verified</div>
+        <div class="metric-value tabular text-ok" id="kpi-verified">0</div>
+        <div class="metric-note" id="kpi-verified-sub">0 on-time &middot; 0 delayed</div>
+      </div>
+      <div class="metric-cell">
+        <div class="metric-label">Rejected</div>
+        <div class="metric-value tabular text-danger" id="kpi-rejected">0</div>
+        <div class="metric-note" id="kpi-rejected-sub">0 geofence &middot; 0 auth</div>
+      </div>
+      <div class="metric-cell">
+        <div class="metric-label">Mean Offset</div>
+        <div class="metric-value tabular text-accent" id="kpi-avg-offset">0.0 m</div>
+        <div class="metric-note">Limit &le; 50.0 m (Haversine)</div>
+      </div>
+    </section>
+
+    <!-- Row 1: GIS Map + Tabbed Operations Panel (matched 490px height) -->
+    <section class="grid-row row-primary">
+      <div class="panel map-panel mobile-slot-map">
+        <div class="panel-bar">
+          <div class="bar-left">
+            <h2>Geofence Map</h2>
+            <span class="bar-coord mono" id="map-target-coord">--</span>
+          </div>
+          <div class="bar-controls">
+            <div class="segmented" role="group" aria-label="Map basemap">
+              <button class="seg-btn active" data-layer="clean" type="button">Clean</button>
+              <button class="seg-btn" data-layer="osm" type="button">OSM</button>
+              <button class="seg-btn" data-layer="sat" type="button">Sat</button>
+            </div>
+            <button class="btn btn-xs" id="btn-center-map" type="button">Center</button>
+            <button class="btn btn-xs" id="btn-toggle-pick" type="button">Pick Target</button>
+          </div>
+        </div>
+        <div id="map" class="map-muted"></div>
+        <div class="map-footer">
+          <div class="map-legend" aria-label="Map legend">
+            <span><i class="lg-dot lg-target"></i>Target (50 m)</span>
+            <span><i class="lg-dot lg-ok"></i>On-Time</span>
+            <span><i class="lg-dot lg-warn"></i>Delayed</span>
+            <span><i class="lg-dot lg-danger"></i>Rejected</span>
+          </div>
+          <span class="bar-hint">Free tiles &middot; no API key</span>
+        </div>
+      </div>
+
+      <aside class="panel ops-panel mobile-slot-ops">
+        <div class="tab-bar" role="tablist" aria-label="Operations controls">
+          <button class="tab-btn active" data-tab="orders" role="tab" aria-selected="true" type="button">Orders</button>
+          <button class="tab-btn" data-tab="tokens" role="tab" aria-selected="false" type="button">
+            Tokens <span class="tab-count tabular" id="tokens-count">0</span>
+          </button>
+          <button class="tab-btn" data-tab="predict" role="tab" aria-selected="false" type="button">ML Predict</button>
+        </div>
+
+        <div class="ops-body">
+          <!-- Tab: Orders -->
+          <div class="tab-pane active" id="tab-orders">
+            <div class="pane-head">
+              <span class="pane-label">Delivery queue</span>
+              <button class="btn btn-xs" id="btn-toggle-order-form" type="button">+ New</button>
+            </div>
+
+            <form id="order-form" class="inline-form hidden">
+              <div class="form-grid">
+                <label>Order code<input name="order_code" placeholder="ORD-2026-004" required /></label>
+                <label>Recipient<input name="recipient_name" placeholder="Name" required /></label>
+              </div>
+              <label>Address<input name="address" placeholder="Street & district" required /></label>
+              <div class="form-grid">
+                <label>Target lat<input name="target_lat" type="number" step="any" value="-6.208800" required /></label>
+                <label>Target lon<input name="target_lon" type="number" step="any" value="106.845600" required /></label>
+              </div>
+              <div class="form-grid">
+                <label>Distance (km)<input name="distance_km" type="number" step="0.1" value="8.5" required /></label>
+                <label>Speed (km/h)<input name="courier_avg_speed_kmh" type="number" step="0.5" value="22.0" required /></label>
+              </div>
+              <div class="form-grid">
+                <label>Depart hour<input name="departure_hour" type="number" min="0" max="23" value="16" required /></label>
+                <label>Weight (kg)<input name="package_weight_kg" type="number" step="0.1" value="3.0" required /></label>
+              </div>
+              <div class="form-grid">
+                <label>Traffic
+                  <select name="is_rush_hour">
+                    <option value="0">Off-Peak</option>
+                    <option value="1">Rush Hour</option>
+                  </select>
+                </label>
+                <label>Weather
+                  <select name="weather_code">
+                    <option value="0">Clear</option>
+                    <option value="1">Rainy</option>
+                  </select>
+                </label>
+              </div>
+              <label>Deadline offset (minutes from now)<input name="deadline_offset_min" type="number" value="120" required /></label>
+              <div class="form-actions">
+                <button class="btn btn-primary btn-xs" type="submit">Save &amp; Activate</button>
+              </div>
+            </form>
+
+            <div id="orders-list" class="record-list"></div>
+          </div>
+
+          <!-- Tab: Tokens -->
+          <div class="tab-pane" id="tab-tokens">
+            <div class="pane-head">
+              <span class="pane-label">Registered RFID credentials</span>
+              <button class="btn btn-xs" id="btn-toggle-token-form" type="button">+ UID</button>
+            </div>
+
+            <form id="token-form" class="inline-form hidden">
+              <label>UID<input name="uid" placeholder="AA:BB:CC:DD" required /></label>
+              <label>Label<input name="label" placeholder="Card label" required /></label>
+              <label>Owner<input name="owner_name" placeholder="Owner name" required /></label>
+              <label>Access
+                <select name="is_authorized">
+                  <option value="true">Authorized</option>
+                  <option value="false">Revoked (Reject)</option>
+                </select>
+              </label>
+              <div class="form-actions">
+                <button class="btn btn-primary btn-xs" type="submit">Save Token</button>
+              </div>
+            </form>
+
+            <div id="tokens-list" class="record-list"></div>
+          </div>
+
+          <!-- Tab: ML Predict -->
+          <div class="tab-pane" id="tab-predict">
+            <div class="pane-head">
+              <span class="pane-label">Dispatch-time delay estimate (Random Forest)</span>
+            </div>
+
+            <form id="ml-form" class="inline-form">
+              <div class="form-grid">
+                <label>Distance (km)<input name="distance_km" type="number" step="0.1" value="12.5" required /></label>
+                <label>Avg speed (km/h)<input name="courier_avg_speed_kmh" type="number" step="0.5" value="18.0" required /></label>
+              </div>
+              <div class="form-grid">
+                <label>Depart hour<input name="departure_hour" type="number" min="0" max="23" value="17" required /></label>
+                <label>Weight (kg)<input name="package_weight_kg" type="number" step="0.1" value="4.2" required /></label>
+              </div>
+              <div class="form-grid">
+                <label>Traffic
+                  <select name="is_rush_hour">
+                    <option value="1" selected>Rush Hour</option>
+                    <option value="0">Off-Peak</option>
+                  </select>
+                </label>
+                <label>Weather
+                  <select name="weather_code">
+                    <option value="0">Clear</option>
+                    <option value="1" selected>Rainy</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-actions">
+                <button class="btn btn-primary btn-sm full-w" type="submit">Estimate Delay Risk</button>
+              </div>
+            </form>
+
+            <div class="ml-output" id="ml-result">
+              <div class="ml-output-head">
+                <span class="ml-output-label">Delay probability</span>
+                <span class="badge badge-neutral" id="ml-risk-badge">--</span>
+              </div>
+              <div class="ml-output-val tabular" id="ml-prob-value">--</div>
+              <div class="risk-track">
+                <div class="risk-fill" id="ml-progress-fill" style="width: 0%"></div>
+              </div>
+              <p class="ml-output-note">Thresholds: LOW &lt; 35% &middot; MEDIUM 35–64% &middot; HIGH &ge; 65%</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="ops-footer">
+          <span class="sim-label">Simulate tap</span>
+          <div class="sim-grid">
+            <button class="btn btn-xs" data-sim="ontime" type="button">Kartu Putih</button>
+            <button class="btn btn-xs" data-sim="ektp" type="button">e-KTP</button>
+            <button class="btn btn-xs btn-tint-warn" data-sim="geofence" type="button">345 m Out</button>
+            <button class="btn btn-xs btn-tint-danger" data-sim="auth" type="button">Tag Biru</button>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <!-- Row 2: Handover Audit Log + ML Model Benchmark (balanced columns) -->
+    <section class="grid-row row-secondary">
+      <div class="panel mobile-slot-log">
+        <div class="panel-bar">
+          <div class="bar-left">
+            <h2>Handover Audit Log</h2>
+            <div class="segmented" role="group" aria-label="Filter handover events">
+              <button class="seg-btn active" data-filter="all" type="button">All</button>
+              <button class="seg-btn" data-filter="verified" type="button">Verified</button>
+              <button class="seg-btn" data-filter="rejected" type="button">Rejected</button>
+            </div>
+          </div>
+          <div class="bar-controls">
+            <span class="bar-hint">Click a row to focus map</span>
+            <button class="btn btn-xs btn-danger-outline" id="btn-clear-events" type="button">Clear</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Time (UTC)</th>
+                <th>Order</th>
+                <th>RFID UID</th>
+                <th class="num">Offset</th>
+                <th>GPS / HDOP</th>
+                <th>Decision</th>
+                <th class="center">Photo</th>
+              </tr>
+            </thead>
+            <tbody id="events-tbody">
+              <tr class="empty-row"><td colspan="7">No handover events recorded yet. Tap a card on RC522 or use Simulate tap.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel bench-panel mobile-slot-tools">
+        <div class="panel-bar">
+          <div class="bar-left">
+            <h2>Model Benchmark</h2>
+          </div>
+          <span class="bar-meta mono" id="bench-meta">n = 1,000 (80/20 split)</span>
+        </div>
+
+        <div class="bench-body">
+          <table class="bench-table">
+            <thead>
+              <tr>
+                <th>Classifier</th>
+                <th class="num">Acc</th>
+                <th class="num">F1</th>
+                <th class="num">AUC</th>
+                <th class="num">5-CV</th>
+              </tr>
+            </thead>
+            <tbody id="ml-bench-tbody"></tbody>
+          </table>
+
+          <div class="divider-section">
+            <h3>Gini Feature Importance (%)</h3>
+            <div id="ml-importance-list" class="imp-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="mobile-nav" aria-label="Mobile navigation">
+    <button class="mobile-nav-btn active" data-mobile-tab="map" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 21s-6-5.35-6-10a6 6 0 1 1 12 0c0 4.65-6 10-6 10Z" /><circle cx="12" cy="11" r="2.2" />
+      </svg>
+      <span>Map</span>
+    </button>
+    <button class="mobile-nav-btn" data-mobile-tab="orders" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="4" width="16" height="16" rx="2" /><path d="M8 9h8M8 13h8M8 17h5" />
+      </svg>
+      <span>Orders</span>
+    </button>
+    <button class="mobile-nav-btn" data-mobile-tab="log" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 8v4l3 2" /><circle cx="12" cy="12" r="9" />
+      </svg>
+      <span>Log</span>
+    </button>
+    <button class="mobile-nav-btn" data-mobile-tab="tools" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 20h16M6 16v-5M12 16V7M18 16v-3" />
+      </svg>
+      <span>Tokens &amp; ML</span>
+    </button>
+  </nav>
+
+  <input type="file" id="hidden-photo-input" accept="image/*" capture="environment" class="hidden" />
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
