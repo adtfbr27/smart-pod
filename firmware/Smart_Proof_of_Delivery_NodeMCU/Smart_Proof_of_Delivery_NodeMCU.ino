@@ -40,6 +40,8 @@
 #include <SoftwareSerial.h>
 #include <TinyGPSPlus.h>
 #include <ESP8266WiFi.h>
+#include <ESP8266WiFiMulti.h>
+#include <WiFiManager.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include "secrets.h"
@@ -64,6 +66,13 @@ const int   MQTT_PORT       = 1883;
 const char* MQTT_TOPIC_TELEMETRY = "iot/pod/telemetry";
 const char* MQTT_TOPIC_STATUS    = "iot/pod/status";
 
+// Hybrid WiFiMulti + Non-Blocking WiFiManager Captive Portal Settings
+const char* PORTAL_AP_NAME                = "SmartPoD-Setup";
+const uint16_t PORTAL_TIMEOUT_SEC         = 180;   // Portal closes after 3 min if unused
+const unsigned long WIFI_RETRY_MS         = 20000; // Background WiFiMulti retry every 20s
+const uint8_t MAX_WIFI_FAIL_BEFORE_PORTAL = 3;     // Auto-open portal after ~60s offline
+const unsigned long PORTAL_BLINK_MS       = 500;   // Visual blink interval in portal mode
+
 // ------------------------------------------------------------------------------
 // Instance Objects
 // ------------------------------------------------------------------------------
@@ -72,6 +81,8 @@ SoftwareSerial ssGps(PIN_GPS_RX, PIN_GPS_TX);
 TinyGPSPlus gps;
 WiFiClient espClient;
 PubSubClient mqttClient(espClient);
+ESP8266WiFiMulti wifiMulti;
+WiFiManager wm;
 
 // ------------------------------------------------------------------------------
 // Global State Variables & Non-blocking Timers
@@ -80,6 +91,11 @@ unsigned long lastGpsDebugTime = 0;
 const unsigned long GPS_DEBUG_INTERVAL = 3000; // Log GPS status tiap 3 detik
 unsigned long lastMqttReconnectAttempt = 0;
 
+bool portalActive = false;
+unsigned long lastWifiRetryTime = 0;
+unsigned long lastPortalBlinkTime = 0;
+uint8_t consecutiveWifiFails = 0;
+
 String lastScannedUid = "";
 unsigned long lastScanTime = 0;
 const unsigned long DEBOUNCE_TIME = 2500; // Mencegah multi-scan kartu yang sama dalam 2.5s
@@ -87,7 +103,11 @@ const unsigned long DEBOUNCE_TIME = 2500; // Mencegah multi-scan kartu yang sama
 // ------------------------------------------------------------------------------
 // Function Prototypes
 // ------------------------------------------------------------------------------
+void registerKnownNetworks();
+void startPortalMode(const char* reason);
 void setupWiFi();
+void handleWiFiAndPortal();
+void handleSerialCommands();
 void connectMQTT();
 void processGpsStream();
 void handleRfidScan();
@@ -149,8 +169,12 @@ void loop() {
   // 2. Cek deteksi kartu RFID terlebih dahulu agar polling tetap responsif
   handleRfidScan();
 
-  // 3. Jaga koneksi MQTT tetap aktif
-  if (WiFi.status() == WL_CONNECTED) {
+  // 3. Kelola koneksi WiFiMulti / captive portal non-blocking & perintah Serial
+  handleWiFiAndPortal();
+  handleSerialCommands();
+
+  // 4. Jaga koneksi MQTT tetap aktif (hanya saat tidak di mode Portal)
+  if (!portalActive && WiFi.status() == WL_CONNECTED) {
     if (!mqttClient.connected()) {
       unsigned long now = millis();
       if (now - lastMqttReconnectAttempt > 10000) {
@@ -162,7 +186,7 @@ void loop() {
     }
   }
 
-  // 4. Log periodik status satelit GPS (setiap 3 detik)
+  // 5. Log periodik status satelit GPS (setiap 3 detik)
   if (millis() - lastGpsDebugTime >= GPS_DEBUG_INTERVAL) {
     lastGpsDebugTime = millis();
     if (gps.location.isValid()) {
@@ -319,7 +343,7 @@ void publishDeliveryProof(const String& rfidUid, double lat, double lon, float h
   Serial.println(jsonBuffer);
 
   if (mqttClient.connected()) {
-    bool pubSuccess = mqttClient.publish(MQTT_TOPIC_TELEMETRY, jsonBuffer, true);
+    bool pubSuccess = mqttClient.publish(MQTT_TOPIC_TELEMETRY, jsonBuffer, false);
     if (pubSuccess) {
       Serial.println("[MQTT SUCCESS] Payload terkirim ke broker topic: " + String(MQTT_TOPIC_TELEMETRY));
       blinkLed(3, 50); // Blink 3x cepat tanda kirim sukses
@@ -332,43 +356,209 @@ void publishDeliveryProof(const String& rfidUid, double lat, double lon, float h
 }
 
 /**
- * Koneksi ke Jaringan Wi-Fi
+ * Daftarkan Wi-Fi tersimpan di flash + daftar Wi-Fi cadangan dari secrets.h ke ESP8266WiFiMulti
+ */
+void registerKnownNetworks() {
+  // Baca kredensial tersimpan di flash SEBELUM WiFi.persistent(false) dipanggil
+  String savedSsid = WiFi.SSID();
+  String savedPass = WiFi.psk();
+  if (savedSsid.length() > 0) {
+    wifiMulti.addAP(savedSsid.c_str(), savedPass.c_str());
+    Serial.println("[WIFI] Loaded saved flash SSID: " + savedSsid);
+  }
+
+  if (strlen(WIFI_SSID) > 0 && strcmp(WIFI_SSID, "YOUR_WIFI_24GHZ_SSID") != 0) {
+    wifiMulti.addAP(WIFI_SSID, WIFI_PASSWORD);
+    Serial.println("[WIFI] Registered primary SSID: " + String(WIFI_SSID));
+  }
+
+#ifdef WIFI_SSID_2_SECRET
+  if (strlen(WIFI_SSID_2_SECRET) > 0) {
+    wifiMulti.addAP(WIFI_SSID_2_SECRET, WIFI_PASSWORD_2_SECRET);
+    Serial.println("[WIFI] Registered backup SSID #2: " + String(WIFI_SSID_2_SECRET));
+  }
+#endif
+
+#ifdef WIFI_SSID_3_SECRET
+  if (strlen(WIFI_SSID_3_SECRET) > 0) {
+    wifiMulti.addAP(WIFI_SSID_3_SECRET, WIFI_PASSWORD_3_SECRET);
+    Serial.println("[WIFI] Registered backup SSID #3: " + String(WIFI_SSID_3_SECRET));
+  }
+#endif
+}
+
+/**
+ * Buka Captive Portal WiFiManager non-blocking (GPS & RFID tetap jalan)
+ */
+void startPortalMode(const char* reason) {
+  Serial.println("\n[WIFI PORTAL] Membuka AP \"" + String(PORTAL_AP_NAME) + "\" (" + String(reason) + ")");
+  Serial.println("[WIFI PORTAL] Konek HP ke Wi-Fi \"" + String(PORTAL_AP_NAME) + "\" -> buka http://192.168.4.1");
+  Serial.printf("[WIFI PORTAL] Timeout: %u detik | GPS & RFID tetap aktif.\n", PORTAL_TIMEOUT_SEC);
+
+  // Aktifkan persistence agar Wi-Fi baru yang dipilih lewat HP tersimpan ke flash
+  WiFi.persistent(true);
+  wm.setDebugOutput(false);
+  wm.setConfigPortalBlocking(false);
+  wm.setConfigPortalTimeout(PORTAL_TIMEOUT_SEC);
+  wm.setConnectTimeout(15);
+  wm.setBreakAfterConfig(true);
+  wm.setWiFiAutoReconnect(true);
+  wm.startConfigPortal(PORTAL_AP_NAME);
+
+  portalActive = true;
+  lastPortalBlinkTime = millis();
+}
+
+/**
+ * Koneksi awal ke Jaringan Wi-Fi (Hybrid ESP8266WiFiMulti + Fallback WiFiManager Portal)
  */
 void setupWiFi() {
-  Serial.print("[WIFI] Menghubungkan ke SSID: ");
-  Serial.println(WIFI_SSID);
-
   WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.hostname("SmartPoD-Node-01");
+  registerKnownNetworks();
 
-  int attempts = 0;
-  while (WiFi.status() != WL_CONNECTED && attempts < 20) {
-    delay(500);
-    Serial.print(".");
+  // Matikan persistence agar wifiMulti.run() tidak menimpa Wi-Fi pilihan user di flash
+  WiFi.persistent(false);
+  Serial.println("[WIFI] Memindai Wi-Fi dikenal (ESP8266WiFiMulti)...");
+
+  unsigned long startMs = millis();
+  while (millis() - startMs < 10000) {
+    processGpsStream();
+    if (wifiMulti.run(5000) == WL_CONNECTED) {
+      break;
+    }
     digitalWrite(PIN_STATUS_LED, !digitalRead(PIN_STATUS_LED));
-    attempts++;
+    yield();
   }
 
   if (WiFi.status() == WL_CONNECTED) {
     digitalWrite(PIN_STATUS_LED, HIGH); // LED OFF
-    Serial.println("\n[WIFI OK] Terhubung! IP Address: " + WiFi.localIP().toString());
+    consecutiveWifiFails = 0;
+    Serial.printf("[WIFI OK] Terhubung ke %s | RSSI: %d dBm | IP: %s\n",
+                  WiFi.SSID().c_str(), WiFi.RSSI(), WiFi.localIP().toString().c_str());
   } else {
-    Serial.println("\n[WIFI TIMEOUT] Tidak dapat terhubung ke WiFi. Node tetap berjalan offline.");
+    lastWifiRetryTime = millis();
+    startPortalMode("Tidak ada Wi-Fi dikenal ditemukan saat boot");
   }
 }
 
 /**
- * Reconnect logic untuk MQTT Broker
+ * Menjaga koneksi WiFiMulti di background dan memproses portal non-blocking
+ */
+void handleWiFiAndPortal() {
+  if (portalActive) {
+    wm.process();
+
+    // Kedipkan LED biru pelan (500ms) sebagai indikator visual Portal Mode aktif
+    if (millis() - lastPortalBlinkTime >= PORTAL_BLINK_MS) {
+      lastPortalBlinkTime = millis();
+      digitalWrite(PIN_STATUS_LED, !digitalRead(PIN_STATUS_LED));
+    }
+
+    if (WiFi.status() == WL_CONNECTED) {
+      portalActive = false;
+      digitalWrite(PIN_STATUS_LED, HIGH);
+      String newSsid = WiFi.SSID();
+      String newPass = WiFi.psk();
+      if (newSsid.length() > 0) {
+        wifiMulti.addAP(newSsid.c_str(), newPass.c_str());
+      }
+      WiFi.persistent(false);
+      consecutiveWifiFails = 0;
+      lastMqttReconnectAttempt = 0; // Segera reconnect MQTT
+      Serial.printf("\n[WIFI PORTAL OK] Terhubung ke %s | RSSI: %d dBm | IP: %s\n",
+                    newSsid.c_str(), WiFi.RSSI(), WiFi.localIP().toString().c_str());
+    } else if (!wm.getConfigPortalActive()) {
+      portalActive = false;
+      digitalWrite(PIN_STATUS_LED, HIGH);
+      WiFi.mode(WIFI_STA);
+      WiFi.persistent(false);
+      lastWifiRetryTime = millis();
+      consecutiveWifiFails = 0;
+      Serial.println("\n[WIFI PORTAL] Timeout — lanjut mode offline + background WiFiMulti retry.");
+    }
+    return;
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    consecutiveWifiFails = 0;
+    return;
+  }
+
+  // Background WiFiMulti reconnect setiap WIFI_RETRY_MS (20s)
+  unsigned long now = millis();
+  if (now - lastWifiRetryTime >= WIFI_RETRY_MS) {
+    lastWifiRetryTime = now;
+    WiFi.persistent(false);
+    Serial.println("[WIFI] Mencoba sambung ulang via WiFiMulti...");
+    if (wifiMulti.run(5000) == WL_CONNECTED) {
+      consecutiveWifiFails = 0;
+      lastMqttReconnectAttempt = 0;
+      Serial.printf("[WIFI RECONNECTED] SSID: %s | RSSI: %d dBm | IP: %s\n",
+                    WiFi.SSID().c_str(), WiFi.RSSI(), WiFi.localIP().toString().c_str());
+    } else {
+      consecutiveWifiFails++;
+      Serial.printf("[WIFI] Belum terhubung (%u/%u)\n",
+                    consecutiveWifiFails, MAX_WIFI_FAIL_BEFORE_PORTAL);
+      if (consecutiveWifiFails >= MAX_WIFI_FAIL_BEFORE_PORTAL) {
+        consecutiveWifiFails = 0;
+        startPortalMode("Wi-Fi terputus >60 detik");
+      }
+    }
+  }
+}
+
+/**
+ * Perintah Serial Monitor non-blocking: PORTAL | RESETWIFI | STATUS
+ */
+void handleSerialCommands() {
+  static String cmdBuf = "";
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      cmdBuf.trim();
+      cmdBuf.toUpperCase();
+      if (cmdBuf == "PORTAL") {
+        startPortalMode("Perintah Serial PORTAL");
+      } else if (cmdBuf == "RESETWIFI") {
+        Serial.println("[WIFI] Menghapus kredensial Wi-Fi tersimpan di flash...");
+        WiFi.persistent(true);
+        wm.resetSettings();
+        startPortalMode("Reset Wi-Fi via Serial");
+      } else if (cmdBuf == "STATUS") {
+        Serial.printf("[STATUS] WiFi=%s | SSID=%s | IP=%s | RSSI=%d dBm | Portal=%s | MQTT=%s | GPS=%s (Sat:%u)\n",
+                      (WiFi.status() == WL_CONNECTED) ? "CONNECTED" : "DISCONNECTED",
+                      WiFi.SSID().c_str(),
+                      WiFi.localIP().toString().c_str(),
+                      WiFi.RSSI(),
+                      portalActive ? "OPEN" : "CLOSED",
+                      mqttClient.connected() ? "CONNECTED" : "OFFLINE",
+                      gps.location.isValid() ? "LOCK" : "NO_FIX",
+                      (unsigned int)gps.satellites.value());
+      } else if (cmdBuf.length() > 0) {
+        Serial.println("[CMD] Perintah dikenal: PORTAL, RESETWIFI, STATUS");
+      }
+      cmdBuf = "";
+    } else if (cmdBuf.length() < 32) {
+      cmdBuf += c;
+    }
+  }
+}
+
+/**
+ * Reconnect logic untuk MQTT Broker (dengan LWT & Retained ONLINE)
  */
 void connectMQTT() {
   if (WiFi.status() != WL_CONNECTED) return;
 
   Serial.print("[MQTT] Menghubungkan ke Broker MQTT (" + String(MQTT_BROKER) + ")...");
   String clientId = "ESP8266Client-" + String(ESP.getChipId(), HEX);
+  const char* willMsg = "{\"device\":\"ESP8266-POD-NODE-01\",\"status\":\"OFFLINE\"}";
 
-  if (mqttClient.connect(clientId.c_str())) {
+  if (mqttClient.connect(clientId.c_str(), MQTT_TOPIC_STATUS, 0, true, willMsg)) {
     Serial.println(" BERHASIL!");
-    mqttClient.publish(MQTT_TOPIC_STATUS, "{\"device\":\"ESP8266-POD-NODE-01\",\"status\":\"ONLINE\"}");
+    mqttClient.publish(MQTT_TOPIC_STATUS, "{\"device\":\"ESP8266-POD-NODE-01\",\"status\":\"ONLINE\"}", true);
   } else {
     Serial.print(" GAGAL, rc=");
     Serial.print(mqttClient.state());

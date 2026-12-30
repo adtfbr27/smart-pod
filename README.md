@@ -35,9 +35,10 @@ Light-Mode GIS Web Dashboard / Installable Mobile PWA
 ## Firmware Setup (WeMos D1 R1)
 
 1. Copy `firmware/Smart_Proof_of_Delivery_NodeMCU/secrets.example.h` to `secrets.h`.
-2. Fill in your 2.4 GHz Wi-Fi SSID & password (do not commit `secrets.h`).
-3. Install board `esp8266:esp8266` and libraries: `MFRC522`, `TinyGPSPlus`, `PubSubClient`, `ArduinoJson@6.21.5`.
+2. Fill in your primary 2.4 GHz Wi-Fi SSID & password (plus optional backup SSIDs for `ESP8266WiFiMulti`; do not commit `secrets.h`).
+3. Install board `esp8266:esp8266` and libraries: `MFRC522`, `TinyGPSPlus`, `PubSubClient`, `ArduinoJson@6.21.5`, `WiFiManager`.
 4. Select board **`LOLIN(WeMos) D1 R1`** and upload.
+5. **Multi-WiFi & Field Portal:** On boot the node auto-connects via `ESP8266WiFiMulti` (saved flash Wi-Fi + `secrets.h` list). If no known Wi-Fi is found (or disconnected >60 s, or Serial command `PORTAL`), it opens a non-blocking captive portal AP named **`SmartPoD-Setup`** (`http://192.168.4.1`, 180 s timeout) while GPS & RFID keep running. Status uses MQTT Retained `ONLINE` + Last Will & Testament `OFFLINE`.
 
 See [`Smart_Proof_of_Delivery_Hardware_Wiring_and_Firmware_Guide.md`](Smart_Proof_of_Delivery_Hardware_Wiring_and_Firmware_Guide.md) for the exact WeMos D1 R1 pin mapping.
 
