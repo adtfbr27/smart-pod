@@ -1,4 +1,4 @@
-const CACHE_NAME = "smart-pod-v1";
+const CACHE_NAME = "smart-pod-v2";
 const APP_SHELL = [
   "/",
   "/static/styles.css",

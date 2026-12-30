@@ -7,6 +7,7 @@ const state = {
   basemap: "clean",
   pickMode: false,
   pendingPhotoEventId: null,
+  mobileToolsSubtab: "tokens",
   map: null,
   tileLayers: {},
   targetLayer: null,
@@ -14,6 +15,9 @@ const state = {
   eventMarkers: new Map(),
   ws: null,
   deferredInstallPrompt: null,
+  qrScanner: null,
+  qrScanBusy: false,
+  currentLabelOrder: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -23,7 +27,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(window.__toastTimer);
-  window.__toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+  window.__toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
 }
 
 function decisionClass(decision = "") {
@@ -59,16 +63,85 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
+function getTokenLabelByUid(uid) {
+  if (!uid) return null;
+  const tok = state.tokens.find((t) => String(t.uid).toUpperCase() === String(uid).toUpperCase());
+  return tok ? tok.label : null;
+}
+
 async function apiJson(url, options = {}) {
   const res = await fetch(url, {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
   if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(errText || `HTTP ${res.status}`);
+    let detail = `HTTP ${res.status}`;
+    try {
+      const errObj = await res.json();
+      detail = errObj.detail || detail;
+    } catch {
+      const errText = await res.text();
+      if (errText) detail = errText;
+    }
+    throw new Error(detail);
   }
   return res.json();
+}
+
+/* ---------- Geolocation Helper ---------- */
+
+function getPhoneGpsPosition() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error("Browser tidak mendukung Geolocation GPS."));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve(pos.coords),
+      (err) => {
+        const msg =
+          err.code === 1
+            ? "Izin lokasi GPS ditolak di browser."
+            : err.code === 2
+              ? "Sinyal GPS HP belum tersedia."
+              : "Waktu tunggu GPS HP habis.";
+        reject(new Error(msg));
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 }
+    );
+  });
+}
+
+async function useMyGpsForActiveOrder() {
+  if (!state.activeOrder) {
+    showToast("Belum ada order aktif.");
+    return;
+  }
+  const btn = $("btn-my-gps");
+  const prev = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "GPS...";
+  }
+  try {
+    const coords = await getPhoneGpsPosition();
+    const lat = Number(coords.latitude.toFixed(6));
+    const lon = Number(coords.longitude.toFixed(6));
+    await apiJson(`/api/orders/${state.activeOrder.id}/target`, {
+      method: "PATCH",
+      body: JSON.stringify({ target_lat: lat, target_lon: lon }),
+    });
+    await loadOrders();
+    centerActiveOrder();
+    showToast(`Target dipindah ke GPS HP (${lat}, ${lon} ±${Math.round(coords.accuracy)}m)`);
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prev || "My GPS";
+    }
+  }
 }
 
 /* ---------- Map ---------- */
@@ -140,7 +213,8 @@ function renderMap() {
   state.eventMarkers.clear();
 
   if (state.activeOrder) {
-    const { target_lat, target_lon, geofence_radius_m, order_code, recipient_name } = state.activeOrder;
+    const { target_lat, target_lon, geofence_radius_m, order_code, recipient_name, expected_uid } =
+      state.activeOrder;
     $("map-target-coord").textContent = `${target_lat.toFixed(6)}, ${target_lon.toFixed(6)} · r=${geofence_radius_m} m`;
 
     L.circle([target_lat, target_lon], {
@@ -161,6 +235,7 @@ function renderMap() {
       .bindPopup(
         `<strong>${escapeHtml(order_code)}</strong><br>` +
           `${escapeHtml(recipient_name)}<br>` +
+          `Owner UID: <span class="mono">${escapeHtml(expected_uid || "Any Authorized")}</span><br>` +
           `Target: ${target_lat.toFixed(6)}, ${target_lon.toFixed(6)}<br>` +
           `Geofence radius: ${geofence_radius_m} m`
       )
@@ -189,7 +264,8 @@ function renderMap() {
       .bindPopup(
         `<strong>${escapeHtml(ev.decision)}</strong><br>` +
           `Order: ${escapeHtml(ev.order_code || "--")}<br>` +
-          `UID: <span class="mono">${escapeHtml(ev.rfid_uid)}</span><br>` +
+          `Tapped UID: <span class="mono">${escapeHtml(ev.rfid_uid)}</span><br>` +
+          (ev.expected_uid ? `Owner UID: <span class="mono">${escapeHtml(ev.expected_uid)}</span><br>` : "") +
           `Offset: <strong>${Number(ev.distance_m).toFixed(2)} m</strong><br>` +
           `GPS: ${escapeHtml(ev.gps_mode)} (Sat ${ev.satellites ?? 0}, HDOP ${ev.hdop ?? "--"})`
       )
@@ -206,21 +282,65 @@ function centerActiveOrder() {
 
 function focusEventOnMap(ev) {
   if (!state.map || !ev) return;
-  const marker = state.eventMarkers.get(ev.id);
-  state.map.setView([ev.latitude, ev.longitude], Math.max(state.map.getZoom(), 16), {
-    animate: true,
-  });
-  if (marker) marker.openPopup();
+  if (window.innerWidth <= 768) {
+    switchMobileView("map");
+  }
+  setTimeout(() => {
+    const marker = state.eventMarkers.get(ev.id);
+    state.map.setView([ev.latitude, ev.longitude], Math.max(state.map.getZoom(), 16), {
+      animate: true,
+    });
+    if (marker) marker.openPopup();
+  }, 80);
 }
 
-/* ---------- KPIs & Rendering ---------- */
+/* ---------- Banner, KPIs & Rendering ---------- */
+
+function renderHandoverBanner() {
+  const order = state.activeOrder;
+  const titleEl = $("hb-order-title");
+  const ownerEl = $("hb-owner-info");
+  const statusEl = $("hb-status-badge");
+  const activeQrBtn = $("btn-active-qr");
+  if (!titleEl || !ownerEl || !statusEl) return;
+
+  if (!order) {
+    titleEl.textContent = "Belum ada order aktif";
+    ownerEl.textContent = "Scan QR resi paket untuk mengunci order.";
+    statusEl.textContent = "Idle";
+    statusEl.className = "badge badge-neutral";
+    if (activeQrBtn) activeQrBtn.disabled = true;
+    return;
+  }
+
+  if (activeQrBtn) activeQrBtn.disabled = false;
+  titleEl.textContent = `${order.order_code} · ${order.recipient_name}`;
+
+  if (order.expected_uid) {
+    const lbl = getTokenLabelByUid(order.expected_uid);
+    ownerEl.innerHTML = `Pemilik sah: <span class="mono">${escapeHtml(order.expected_uid)}</span>${lbl ? ` (${escapeHtml(lbl)})` : ""} · Radius ${order.geofence_radius_m} m`;
+  } else {
+    ownerEl.textContent = `Pemilik sah: Semua kartu Authorized · Radius ${order.geofence_radius_m} m`;
+  }
+
+  const latestEv = state.events.find((e) => e.order_code === order.order_code);
+  if (latestEv) {
+    statusEl.textContent = latestEv.decision;
+    statusEl.className = `badge ${decisionClass(latestEv.decision)}`;
+  } else {
+    statusEl.textContent = "Menunggu tap RFID / e-KTP";
+    statusEl.className = "badge badge-accent";
+  }
+}
 
 function updateKPIs() {
   const total = state.events.length;
   const onTime = state.events.filter((e) => e.decision === "VERIFIED ON-TIME").length;
   const delayed = state.events.filter((e) => e.decision === "VERIFIED DELAYED").length;
   const geoFail = state.events.filter((e) => e.decision.includes("GEOFENCE")).length;
-  const authFail = state.events.filter((e) => e.decision.includes("AUTH FAILED")).length;
+  const authFail = state.events.filter(
+    (e) => e.decision.includes("AUTH FAILED") || e.decision.includes("WRONG RECIPIENT")
+  ).length;
   const verified = onTime + delayed;
   const rejected = total - verified;
   const avgOffset =
@@ -230,8 +350,32 @@ function updateKPIs() {
   $("kpi-verified").textContent = String(verified);
   $("kpi-verified-sub").textContent = `${onTime} on-time · ${delayed} delayed`;
   $("kpi-rejected").textContent = String(rejected);
-  $("kpi-rejected-sub").textContent = `${geoFail} geofence · ${authFail} auth`;
+  $("kpi-rejected-sub").textContent = `${geoFail} geofence · ${authFail} auth/owner`;
   $("kpi-avg-offset").textContent = `${avgOffset.toFixed(1)} m`;
+}
+
+function buildOwnerOptionsHtml(selectedUid) {
+  const norm = selectedUid ? String(selectedUid).toUpperCase() : "";
+  const authorizedTokens = state.tokens.filter((t) => Number(t.is_authorized) === 1);
+  let html = `<option value=""${norm === "" ? " selected" : ""}>Pemilik: Bebas (Authorized)</option>`;
+  let matched = norm === "";
+  for (const tok of authorizedTokens) {
+    const uid = String(tok.uid).toUpperCase();
+    const sel = uid === norm ? " selected" : "";
+    if (sel) matched = true;
+    html += `<option value="${escapeHtml(uid)}"${sel}>${escapeHtml(uid)} — ${escapeHtml(tok.label)}</option>`;
+  }
+  if (!matched && norm) {
+    html += `<option value="${escapeHtml(norm)}" selected>${escapeHtml(norm)} (Custom)</option>`;
+  }
+  return html;
+}
+
+function populateOrderOwnerSelect() {
+  const sel = $("order-owner-select");
+  if (!sel) return;
+  const prev = sel.value;
+  sel.innerHTML = buildOwnerOptionsHtml(prev || (state.tokens[0]?.uid ?? ""));
 }
 
 function renderOrders() {
@@ -248,23 +392,53 @@ function renderOrders() {
       order.ml_delay_prob != null
         ? `<span class="badge ${riskBadgeClass(order.ml_risk_level)}">ML ${order.ml_delay_prob.toFixed(0)}% ${escapeHtml(order.ml_risk_level)}</span>`
         : "";
+    const ownerBadge = order.expected_uid
+      ? `<span class="badge badge-accent mono">Owner: ${escapeHtml(order.expected_uid)}</span>`
+      : `<span class="badge badge-neutral">Owner: Any</span>`;
+
     card.innerHTML = `
       <div class="record-main">
         <div class="record-title">${escapeHtml(order.order_code)} &middot; ${escapeHtml(order.recipient_name)}</div>
         <div class="record-sub">${escapeHtml(order.address)}</div>
         <div class="record-meta mono">${order.target_lat.toFixed(6)}, ${order.target_lon.toFixed(6)} &middot; r=${order.geofence_radius_m} m</div>
         <div class="record-tags">
+          ${ownerBadge}
           ${riskHtml}
           <span class="badge badge-neutral">${escapeHtml(order.status)}</span>
         </div>
       </div>
-      <button class="btn btn-xs ${isActive ? "btn-primary" : ""}" type="button" ${isActive ? "disabled" : ""}>
-        ${isActive ? "Active" : "Activate"}
-      </button>
+      <div class="order-controls-row">
+        <select class="order-owner-select" aria-label="Bind owner UID for ${escapeHtml(order.order_code)}">
+          ${buildOwnerOptionsHtml(order.expected_uid)}
+        </select>
+        <div class="order-btns">
+          <button class="btn btn-xs btn-qr" type="button">QR</button>
+          <button class="btn btn-xs btn-activate ${isActive ? "btn-primary" : ""}" type="button" ${isActive ? "disabled" : ""}>
+            ${isActive ? "Active" : "Activate"}
+          </button>
+        </div>
+      </div>
     `;
-    const btn = card.querySelector("button");
+
+    card.querySelector(".order-owner-select").addEventListener("change", async (e) => {
+      const nextUid = e.target.value || null;
+      try {
+        await apiJson(`/api/orders/${order.id}/owner`, {
+          method: "PATCH",
+          body: JSON.stringify({ expected_uid: nextUid }),
+        });
+        showToast(`${order.order_code} pemilik → ${nextUid || "Any Authorized"}`);
+        await loadOrders();
+      } catch (err) {
+        showToast(`Gagal ubah pemilik: ${err.message}`);
+      }
+    });
+
+    card.querySelector(".btn-qr").addEventListener("click", () => openQrLabelModal(order));
+
+    const actBtn = card.querySelector(".btn-activate");
     if (!isActive) {
-      btn.addEventListener("click", async () => {
+      actBtn.addEventListener("click", async () => {
         await apiJson(`/api/orders/${order.id}/activate`, { method: "POST" });
         showToast(`Active order: ${order.order_code}`);
         await loadOrders();
@@ -273,6 +447,7 @@ function renderOrders() {
     }
     wrap.appendChild(card);
   }
+  renderHandoverBanner();
   renderMap();
 }
 
@@ -284,7 +459,7 @@ function renderTokens() {
   for (const tok of state.tokens) {
     const isAuth = Number(tok.is_authorized) === 1;
     const card = document.createElement("div");
-    card.className = "record-card";
+    card.className = "record-card token-card";
     card.innerHTML = `
       <div class="record-main">
         <div class="record-title mono">${escapeHtml(tok.uid)}</div>
@@ -305,6 +480,8 @@ function renderTokens() {
     });
     wrap.appendChild(card);
   }
+  populateOrderOwnerSelect();
+  renderOrders();
 }
 
 function filteredEvents() {
@@ -319,23 +496,33 @@ function filteredEvents() {
 
 function renderEvents(flashTopId = null) {
   const tbody = $("events-tbody");
+  const mobileWrap = $("events-mobile-list");
   const rows = filteredEvents();
 
   if (rows.length === 0) {
     const msg =
       state.events.length === 0
-        ? "No handover events recorded yet. Tap a card on RC522 or use Simulate tap."
+        ? "No handover events recorded yet. Tap a card on RC522 or use Simulate Tap."
         : "No events match the current filter.";
     tbody.innerHTML = `<tr class="empty-row"><td colspan="7">${msg}</td></tr>`;
+    if (mobileWrap) mobileWrap.innerHTML = `<div class="mobile-empty">${msg}</div>`;
     updateKPIs();
+    renderHandoverBanner();
     renderMap();
     return;
   }
 
   tbody.innerHTML = "";
+  if (mobileWrap) mobileWrap.innerHTML = "";
+
   for (const ev of rows) {
-    const tr = document.createElement("tr");
-    tr.className = `event-row${flashTopId && ev.id === flashTopId ? " flash-new" : ""}`;
+    const isFlash = flashTopId && ev.id === flashTopId;
+    const ownerMismatch =
+      ev.expected_uid && String(ev.expected_uid).toUpperCase() !== String(ev.rfid_uid).toUpperCase();
+    const uidSubHtml = ownerMismatch
+      ? `<div class="cell-sub text-danger">Owner: <span class="mono">${escapeHtml(ev.expected_uid)}</span></div>`
+      : `<div class="cell-sub">${escapeHtml(ev.token_label || "")}</div>`;
+
     const gpsBadge = ev.is_gps_lock
       ? `<span class="badge badge-ok">LOCK</span>`
       : `<span class="badge badge-warn">NO FIX</span>`;
@@ -343,12 +530,14 @@ function renderEvents(flashTopId = null) {
       ? `<a href="${escapeHtml(ev.photo_url)}" target="_blank" rel="noopener" title="Open proof photo"><img class="photo-thumb" src="${escapeHtml(ev.photo_url)}" alt="PoD photo" /></a>`
       : `<button class="btn btn-xs" data-upload="${ev.id}" type="button">Upload</button>`;
 
+    const tr = document.createElement("tr");
+    tr.className = `event-row${isFlash ? " flash-new" : ""}`;
     tr.innerHTML = `
       <td class="mono">${fmtTime(ev.received_at)}</td>
       <td class="mono">${escapeHtml(ev.order_code || "--")}</td>
       <td>
         <div class="mono">${escapeHtml(ev.rfid_uid)}</div>
-        <div class="cell-sub">${escapeHtml(ev.token_label || "")}</div>
+        ${uidSubHtml}
       </td>
       <td class="mono num tabular">${Number(ev.distance_m).toFixed(2)} m</td>
       <td>
@@ -358,12 +547,10 @@ function renderEvents(flashTopId = null) {
       <td><span class="badge ${decisionClass(ev.decision)}">${escapeHtml(ev.decision)}</span></td>
       <td class="center">${photoHtml}</td>
     `;
-
     tr.addEventListener("click", (e) => {
       if (e.target.closest("button, a")) return;
       focusEventOnMap(ev);
     });
-
     const uploadBtn = tr.querySelector("[data-upload]");
     if (uploadBtn) {
       uploadBtn.addEventListener("click", (e) => {
@@ -373,8 +560,45 @@ function renderEvents(flashTopId = null) {
       });
     }
     tbody.appendChild(tr);
+
+    // Mobile vertical card
+    if (mobileWrap) {
+      const card = document.createElement("div");
+      card.className = `ev-card${isFlash ? " flash-new" : ""}`;
+      const mPhoto = ev.photo_url
+        ? `<a href="${escapeHtml(ev.photo_url)}" target="_blank" rel="noopener"><img class="ev-photo-preview" src="${escapeHtml(ev.photo_url)}" alt="PoD photo" /></a>`
+        : `<button class="btn btn-xs" data-m-upload="${ev.id}" type="button">Foto Bukti</button>`;
+      card.innerHTML = `
+        <div class="ev-card-top">
+          <span class="badge ${decisionClass(ev.decision)}">${escapeHtml(ev.decision)}</span>
+          <span class="ev-card-time mono">${fmtTime(ev.received_at)}</span>
+        </div>
+        <div class="ev-card-grid">
+          <div class="ev-kv"><span>Order</span><strong class="mono">${escapeHtml(ev.order_code || "--")}</strong></div>
+          <div class="ev-kv"><span>Offset</span><strong class="mono tabular">${Number(ev.distance_m).toFixed(2)} m</strong></div>
+          <div class="ev-kv"><span>Tapped UID</span><strong class="mono">${escapeHtml(ev.rfid_uid)}</strong></div>
+          <div class="ev-kv"><span>GPS / HDOP</span>${gpsBadge} <small class="tabular">Sat ${ev.satellites ?? 0} · ${ev.hdop ?? "--"}</small></div>
+        </div>
+        ${ownerMismatch ? `<div class="cell-sub text-danger">Pemilik seharusnya: <strong class="mono">${escapeHtml(ev.expected_uid)}</strong></div>` : ""}
+        <div class="ev-card-actions">
+          ${mPhoto}
+          <button class="btn btn-xs" data-m-focus="${ev.id}" type="button">Lihat Peta</button>
+        </div>
+      `;
+      const mUp = card.querySelector("[data-m-upload]");
+      if (mUp) {
+        mUp.addEventListener("click", () => {
+          state.pendingPhotoEventId = ev.id;
+          $("hidden-photo-input").click();
+        });
+      }
+      card.querySelector("[data-m-focus]").addEventListener("click", () => focusEventOnMap(ev));
+      mobileWrap.appendChild(card);
+    }
   }
+
   updateKPIs();
+  renderHandoverBanner();
   renderMap();
 }
 
@@ -383,6 +607,194 @@ function setPill(id, online, label) {
   el.classList.remove("online", "offline");
   el.classList.add(online ? "online" : "offline");
   el.querySelector("span:last-child").textContent = label;
+}
+
+/* ---------- QR Label Generator ---------- */
+
+function openQrLabelModal(order) {
+  if (!order) return;
+  state.currentLabelOrder = order;
+  const payload = `SMARTPOD:${order.order_code}`;
+  const wrap = $("qr-label-canvas-wrap");
+  if (typeof window.qrcode === "function") {
+    const qr = window.qrcode(0, "M");
+    qr.addData(payload);
+    qr.make();
+    wrap.innerHTML = qr.createSvgTag({ scalable: true, margin: 1 });
+  } else {
+    wrap.innerHTML = `<div class="mono" style="padding:20px">${escapeHtml(payload)}</div>`;
+  }
+  $("qr-label-code").textContent = order.order_code;
+  $("qr-label-recipient").textContent = order.recipient_name;
+  $("qr-label-addr").textContent = order.address;
+  $("qr-label-owner").textContent = `Pemilik UID: ${order.expected_uid || "Any Authorized"}`;
+  $("qr-label-geo").textContent = `Target: ${order.target_lat.toFixed(6)}, ${order.target_lon.toFixed(6)} · r=${order.geofence_radius_m} m`;
+  $("qr-label-modal").classList.remove("hidden");
+}
+
+function closeQrLabelModal() {
+  $("qr-label-modal").classList.add("hidden");
+}
+
+function downloadQrLabelPng() {
+  const order = state.currentLabelOrder;
+  if (!order || typeof window.qrcode !== "function") {
+    showToast("QR generator belum siap.");
+    return;
+  }
+  const payload = `SMARTPOD:${order.order_code}`;
+  const qr = window.qrcode(0, "M");
+  qr.addData(payload);
+  qr.make();
+
+  const canvas = document.createElement("canvas");
+  canvas.width = 520;
+  canvas.height = 640;
+  const ctx = canvas.getContext("2d");
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = "#0f172a";
+  ctx.lineWidth = 4;
+  ctx.strokeRect(18, 18, canvas.width - 36, canvas.height - 36);
+
+  ctx.fillStyle = "#1d4ed8";
+  ctx.font = "bold 18px Inter, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("SMART PROOF-OF-DELIVERY", canvas.width / 2, 62);
+
+  // Draw QR cells sharply
+  const count = qr.getModuleCount();
+  const qrSize = 320;
+  const cell = qrSize / count;
+  const ox = (canvas.width - qrSize) / 2;
+  const oy = 90;
+  ctx.fillStyle = "#0f172a";
+  for (let r = 0; r < count; r++) {
+    for (let c = 0; c < count; c++) {
+      if (qr.isDark(r, c)) {
+        ctx.fillRect(ox + c * cell, oy + r * cell, Math.ceil(cell), Math.ceil(cell));
+      }
+    }
+  }
+
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "bold 28px monospace";
+  ctx.fillText(order.order_code, canvas.width / 2, 462);
+
+  ctx.font = "bold 18px Inter, sans-serif";
+  ctx.fillText(order.recipient_name.slice(0, 38), canvas.width / 2, 498);
+
+  ctx.fillStyle = "#475569";
+  ctx.font = "14px Inter, sans-serif";
+  ctx.fillText(order.address.slice(0, 48), canvas.width / 2, 526);
+
+  ctx.fillStyle = "#1d4ed8";
+  ctx.font = "bold 15px monospace";
+  ctx.fillText(`Owner UID: ${order.expected_uid || "ANY AUTHORIZED"}`, canvas.width / 2, 566);
+
+  ctx.fillStyle = "#64748b";
+  ctx.font = "12px monospace";
+  ctx.fillText(
+    `Geofence: ${order.target_lat.toFixed(6)}, ${order.target_lon.toFixed(6)} (r=${order.geofence_radius_m}m)`,
+    canvas.width / 2,
+    594
+  );
+
+  const link = document.createElement("a");
+  link.download = `QR_${order.order_code}.png`;
+  link.href = canvas.toDataURL("image/png");
+  link.click();
+  showToast(`QR ${order.order_code} berhasil didownload.`);
+}
+
+/* ---------- Camera QR Scanner ---------- */
+
+async function stopQrScanner() {
+  if (!state.qrScanner) return;
+  try {
+    await state.qrScanner.stop();
+  } catch {}
+  try {
+    state.qrScanner.clear();
+  } catch {}
+  state.qrScanner = null;
+}
+
+async function closeQrScannerModal() {
+  await stopQrScanner();
+  $("qr-scanner-modal").classList.add("hidden");
+  state.qrScanBusy = false;
+}
+
+async function handleQrPayload(rawText) {
+  if (state.qrScanBusy) return;
+  state.qrScanBusy = true;
+  const statusEl = $("qr-scanner-status");
+  if (statusEl) statusEl.textContent = `Memproses QR: ${rawText}...`;
+
+  const body = { qr_payload: String(rawText).trim() };
+  if ($("chk-scan-lock-gps")?.checked) {
+    try {
+      if (statusEl) statusEl.textContent = "Mengambil koordinat GPS HP...";
+      const coords = await getPhoneGpsPosition();
+      body.lock_lat = Number(coords.latitude.toFixed(6));
+      body.lock_lon = Number(coords.longitude.toFixed(6));
+    } catch (err) {
+      showToast(`GPS HP gagal (${err.message}), memakai alamat asli paket.`);
+    }
+  }
+
+  try {
+    const res = await apiJson("/api/orders/scan-qr", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    await closeQrScannerModal();
+    await loadOrders();
+    if (window.innerWidth <= 768) {
+      switchMobileView("map");
+    }
+    centerActiveOrder();
+    const ord = res.order;
+    const ownerStr = ord.expected_uid ? ` (pemilik: ${ord.expected_uid})` : "";
+    const lockStr = res.geofence_locked_to_courier ? " · Geofence dikunci ke GPS HP" : "";
+    showToast(`${ord.order_code} terkunci!${ownerStr}${lockStr}`);
+  } catch (err) {
+    state.qrScanBusy = false;
+    if (statusEl) statusEl.textContent = `Error: ${err.message}`;
+    showToast(err.message);
+  }
+}
+
+async function openQrScannerModal() {
+  const modal = $("qr-scanner-modal");
+  const statusEl = $("qr-scanner-status");
+  modal.classList.remove("hidden");
+  state.qrScanBusy = false;
+  statusEl.textContent = "Membuka kamera belakang...";
+
+  if (typeof window.Html5Qrcode !== "function") {
+    statusEl.textContent = "Kamera scanner tidak tersedia. Ketik kode order manual di bawah.";
+    return;
+  }
+
+  await stopQrScanner();
+  const scanner = new window.Html5Qrcode("qr-reader");
+  state.qrScanner = scanner;
+  try {
+    await scanner.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 220, height: 220 } },
+      (decodedText) => {
+        handleQrPayload(decodedText);
+      },
+      () => {}
+    );
+    statusEl.textContent = "Arahkan kamera belakang ke QR Resi paket.";
+  } catch {
+    statusEl.textContent = "Kamera tidak diizinkan / tidak ada. Ketik kode order manual di bawah.";
+  }
 }
 
 /* ---------- Data Loaders ---------- */
@@ -512,6 +924,8 @@ function connectWebSocket() {
     } else if (packet.type === "order_changed") {
       state.orders = packet.data;
       renderOrders();
+    } else if (packet.type === "qr_scanned") {
+      showToast(`QR Lock: ${packet.data.order_code} menunggu tap pemilik.`);
     } else if (packet.type === "tokens_changed") {
       state.tokens = packet.data;
       renderTokens();
@@ -523,7 +937,7 @@ function connectWebSocket() {
   };
 }
 
-/* ---------- Events & Controls ---------- */
+/* ---------- Navigation & Controls ---------- */
 
 function getSimulatedEktpUid() {
   const ektp = state.tokens.find((t) => Number(t.is_authorized) === 1 && String(t.uid).length > 12);
@@ -541,6 +955,17 @@ function switchOpsTab(tab) {
   });
 }
 
+function switchMobileToolsSubtab(subtab) {
+  state.mobileToolsSubtab = subtab;
+  const shell = document.querySelector(".shell");
+  if (shell) shell.setAttribute("data-tools-subtab", subtab);
+  document.querySelectorAll(".mtool-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.toolsTab === subtab);
+  });
+  if (subtab === "tokens") switchOpsTab("tokens");
+  if (subtab === "predict") switchOpsTab("predict");
+}
+
 function switchMobileView(view) {
   const shell = document.querySelector(".shell");
   if (!shell) return;
@@ -549,14 +974,15 @@ function switchMobileView(view) {
     b.classList.toggle("active", b.dataset.mobileTab === view);
   });
   if (view === "orders") switchOpsTab("orders");
-  if (view === "tools") switchOpsTab("tokens");
+  if (view === "tools") switchMobileToolsSubtab(state.mobileToolsSubtab);
   if (view === "map" && state.map) {
-    setTimeout(() => state.map.invalidateSize(), 60);
+    setTimeout(() => state.map.invalidateSize(), 80);
   }
+  window.scrollTo({ top: 0 });
 }
 
 function bindControls() {
-  // Right panel tabs
+  // Desktop right-panel tabs
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchOpsTab(btn.dataset.tab));
   });
@@ -564,6 +990,52 @@ function bindControls() {
   // Mobile bottom navigation
   document.querySelectorAll(".mobile-nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchMobileView(btn.dataset.mobileTab));
+  });
+
+  // Mobile Tokens & ML sub-tabs
+  document.querySelectorAll(".mtool-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchMobileToolsSubtab(btn.dataset.toolsTab));
+  });
+
+  // QR Scanner triggers & modal
+  ["btn-open-scanner", "btn-banner-scan", "btn-orders-scan"].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener("click", openQrScannerModal);
+  });
+  $("btn-close-scanner").addEventListener("click", closeQrScannerModal);
+  $("qr-scanner-modal").addEventListener("click", (e) => {
+    if (e.target.id === "qr-scanner-modal") closeQrScannerModal();
+  });
+  $("manual-qr-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const val = $("manual-qr-input").value.trim();
+    if (!val) return;
+    await handleQrPayload(val);
+    $("manual-qr-input").value = "";
+  });
+
+  // QR Label modal
+  $("btn-active-qr").addEventListener("click", () => {
+    if (state.activeOrder) openQrLabelModal(state.activeOrder);
+  });
+  $("btn-close-label").addEventListener("click", closeQrLabelModal);
+  $("qr-label-modal").addEventListener("click", (e) => {
+    if (e.target.id === "qr-label-modal") closeQrLabelModal();
+  });
+  $("btn-download-qr").addEventListener("click", downloadQrLabelPng);
+  $("btn-print-qr").addEventListener("click", () => window.print());
+
+  // Phone GPS helpers
+  $("btn-my-gps").addEventListener("click", useMyGpsForActiveOrder);
+  $("btn-form-my-gps").addEventListener("click", async () => {
+    try {
+      const coords = await getPhoneGpsPosition();
+      $("form-target-lat").value = coords.latitude.toFixed(6);
+      $("form-target-lon").value = coords.longitude.toFixed(6);
+      showToast(`GPS HP diisi (±${Math.round(coords.accuracy)} m).`);
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   // PWA Install button
@@ -607,9 +1079,9 @@ function bindControls() {
 
   $("btn-toggle-pick").addEventListener("click", () => {
     state.pickMode = !state.pickMode;
-    $("btn-toggle-pick").textContent = state.pickMode ? "Pick Target: ON" : "Pick Target";
+    $("btn-toggle-pick").textContent = state.pickMode ? "Pick: ON" : "Pick Target";
     $("btn-toggle-pick").classList.toggle("btn-active-toggle", state.pickMode);
-    if (state.pickMode) showToast("Click on the map to move the active order target.");
+    if (state.pickMode) showToast("Tap map to move active order target.");
   });
 
   $("btn-clear-events").addEventListener("click", async () => {
@@ -618,7 +1090,10 @@ function bindControls() {
     showToast("Audit logs cleared.");
   });
 
-  $("btn-toggle-order-form").addEventListener("click", () => $("order-form").classList.toggle("hidden"));
+  $("btn-toggle-order-form").addEventListener("click", () => {
+    populateOrderOwnerSelect();
+    $("order-form").classList.toggle("hidden");
+  });
   $("btn-toggle-token-form").addEventListener("click", () => $("token-form").classList.toggle("hidden"));
 
   $("order-form").addEventListener("submit", async (e) => {
@@ -631,6 +1106,7 @@ function bindControls() {
         order_code: fd.get("order_code"),
         recipient_name: fd.get("recipient_name"),
         address: fd.get("address"),
+        expected_uid: fd.get("expected_uid") || null,
         target_lat: Number(fd.get("target_lat")),
         target_lon: Number(fd.get("target_lon")),
         scheduled_deadline: deadline,
@@ -678,16 +1154,15 @@ function bindControls() {
       const mode = btn.dataset.sim;
       const body = {
         rfid_uid: "EB:9E:63:53",
-        latitude: -6.2088,
-        longitude: 106.8456,
+        latitude: state.activeOrder ? state.activeOrder.target_lat : -6.2088,
+        longitude: state.activeOrder ? state.activeOrder.target_lon : 106.8456,
         hdop: 1.12,
         satellites: 8,
         is_gps_lock: true,
       };
       if (mode === "ektp") body.rfid_uid = getSimulatedEktpUid();
       if (mode === "geofence") {
-        body.latitude = -6.2057;
-        body.longitude = 106.8456;
+        body.latitude = (state.activeOrder ? state.activeOrder.target_lat : -6.2088) + 0.0031;
       }
       if (mode === "auth") body.rfid_uid = "1B:97:E4:CB";
       await apiJson("/api/events/simulate", { method: "POST", body: JSON.stringify(body) });

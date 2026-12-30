@@ -49,8 +49,9 @@ def evaluate_handover(
     arrival_dt_utc: datetime | None = None,
     geofence_radius_m: float = DEFAULT_GEOFENCE_RADIUS_M,
     grace_minutes: int = DELAY_GRACE_MINUTES,
+    recipient_match: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate spatial geofence, token authorization, and punctuality for a PoD tap."""
+    """Evaluate spatial geofence, token authorization, owner binding, and punctuality."""
     distance_m = round(haversine_distance_m(lat, lon, target_lat, target_lon), 2)
     within_geofence = distance_m <= geofence_radius_m
 
@@ -63,12 +64,18 @@ def evaluate_handover(
     if not token_valid and not within_geofence:
         decision = "REJECTED (GEOFENCE + AUTH FAILED)"
         alert_code = "ALERT_DUAL_FAILURE"
-    elif not within_geofence:
-        decision = "REJECTED (GEOFENCE ALERT)"
-        alert_code = "ALERT_GEOFENCE_MISMATCH"
+    elif token_valid and not recipient_match and not within_geofence:
+        decision = "REJECTED (GEOFENCE + WRONG RECIPIENT)"
+        alert_code = "ALERT_DUAL_MISMATCH"
     elif not token_valid:
         decision = "REJECTED (AUTH FAILED)"
         alert_code = "ALERT_UNAUTHORIZED_TOKEN"
+    elif not recipient_match:
+        decision = "REJECTED (WRONG RECIPIENT)"
+        alert_code = "ALERT_WRONG_RECIPIENT"
+    elif not within_geofence:
+        decision = "REJECTED (GEOFENCE ALERT)"
+        alert_code = "ALERT_GEOFENCE_MISMATCH"
     elif is_delayed:
         decision = "VERIFIED DELAYED"
         alert_code = "OK_DELAYED"
@@ -79,6 +86,7 @@ def evaluate_handover(
     return {
         "distance_m": distance_m,
         "within_geofence": within_geofence,
+        "recipient_match": recipient_match,
         "is_delayed": is_delayed,
         "decision": decision,
         "alert_code": alert_code,

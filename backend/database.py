@@ -49,6 +49,7 @@ class SmartPodDatabase:
                     order_code TEXT UNIQUE NOT NULL,
                     recipient_name TEXT NOT NULL,
                     address TEXT NOT NULL,
+                    expected_uid TEXT,
                     target_lat REAL NOT NULL,
                     target_lon REAL NOT NULL,
                     geofence_radius_m REAL NOT NULL DEFAULT 50.0,
@@ -73,6 +74,7 @@ class SmartPodDatabase:
                     device_id TEXT NOT NULL,
                     event_type TEXT NOT NULL,
                     rfid_uid TEXT NOT NULL,
+                    expected_uid TEXT,
                     token_label TEXT,
                     token_valid INTEGER NOT NULL,
                     latitude REAL NOT NULL,
@@ -96,6 +98,17 @@ class SmartPodDatabase:
                 );
                 """
             )
+            # Safe idempotent migrations for existing SQLite databases
+            order_cols = {
+                row["name"] for row in cur.execute("PRAGMA table_info(orders)").fetchall()
+            }
+            if "expected_uid" not in order_cols:
+                cur.execute("ALTER TABLE orders ADD COLUMN expected_uid TEXT")
+            event_cols = {
+                row["name"] for row in cur.execute("PRAGMA table_info(delivery_events)").fetchall()
+            }
+            if "expected_uid" not in event_cols:
+                cur.execute("ALTER TABLE delivery_events ADD COLUMN expected_uid TEXT")
             self._conn.commit()
 
     def seed_defaults(self, ml_predictor: Callable[..., dict[str, Any]] | None = None) -> None:
@@ -148,6 +161,7 @@ class SmartPodDatabase:
                         "order_code": "ORD-2026-001",
                         "recipient_name": "Budi Santoso (Skenario 1: On-Time)",
                         "address": "Jl. Tebet Raya No. 12, Jakarta Selatan (Fallback Match)",
+                        "expected_uid": "EB:9E:63:53",
                         "target_lat": -6.208800,
                         "target_lon": 106.845600,
                         "geofence_radius_m": DEFAULT_GEOFENCE_RADIUS_M,
@@ -164,6 +178,7 @@ class SmartPodDatabase:
                         "order_code": "ORD-2026-002",
                         "recipient_name": "Siti Rahma (Skenario 2: Delayed)",
                         "address": "Jl. Tebet Barat Dalam No. 5, Jakarta Selatan (Deadline Lewat)",
+                        "expected_uid": SEED_EKTP_UID,
                         "target_lat": -6.208800,
                         "target_lon": 106.845600,
                         "geofence_radius_m": DEFAULT_GEOFENCE_RADIUS_M,
@@ -180,6 +195,7 @@ class SmartPodDatabase:
                         "order_code": "ORD-2026-003",
                         "recipient_name": "Andi Pratama (Skenario 3: Geofence 345 m)",
                         "address": "Titik Uji 345 m Utara Fallback (Memicu Geofence Alert)",
+                        "expected_uid": "EB:9E:63:53",
                         "target_lat": -6.205700,
                         "target_lon": 106.845600,
                         "geofence_radius_m": DEFAULT_GEOFENCE_RADIUS_M,
@@ -210,17 +226,18 @@ class SmartPodDatabase:
                     self._conn.execute(
                         """
                         INSERT INTO orders (
-                            order_code, recipient_name, address, target_lat, target_lon,
+                            order_code, recipient_name, address, expected_uid, target_lat, target_lon,
                             geofence_radius_m, scheduled_deadline, distance_km,
                             departure_hour, is_rush_hour, weather_code,
                             courier_avg_speed_kmh, package_weight_kg,
                             ml_delay_prob, ml_risk_level, status, is_active, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'IN_TRANSIT', ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'IN_TRANSIT', ?, ?)
                         """,
                         (
                             item["order_code"],
                             item["recipient_name"],
                             item["address"],
+                            item["expected_uid"],
                             item["target_lat"],
                             item["target_lon"],
                             item["geofence_radius_m"],
@@ -339,6 +356,14 @@ class SmartPodDatabase:
             row = self._conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
             return dict(row) if row else None
 
+    def get_order_by_code(self, order_code: str) -> dict[str, Any] | None:
+        norm = order_code.strip().upper()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM orders WHERE UPPER(order_code) = ?", (norm,)
+            ).fetchone()
+            return dict(row) if row else None
+
     def get_active_order(self) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
@@ -350,23 +375,26 @@ class SmartPodDatabase:
 
     def create_order(self, data: dict[str, Any]) -> dict[str, Any]:
         now_iso = utc_now_iso()
+        raw_owner = data.get("expected_uid")
+        expected_uid = str(raw_owner).strip().upper() if raw_owner and str(raw_owner).strip() else None
         with self._lock:
             if data.get("is_active"):
                 self._conn.execute("UPDATE orders SET is_active = 0")
             cur = self._conn.execute(
                 """
                 INSERT INTO orders (
-                    order_code, recipient_name, address, target_lat, target_lon,
+                    order_code, recipient_name, address, expected_uid, target_lat, target_lon,
                     geofence_radius_m, scheduled_deadline, distance_km,
                     departure_hour, is_rush_hour, weather_code,
                     courier_avg_speed_kmh, package_weight_kg,
                     ml_delay_prob, ml_risk_level, status, is_active, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'IN_TRANSIT', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'IN_TRANSIT', ?, ?)
                 """,
                 (
                     data["order_code"],
                     data["recipient_name"],
                     data["address"],
+                    expected_uid,
                     data["target_lat"],
                     data["target_lon"],
                     data.get("geofence_radius_m", DEFAULT_GEOFENCE_RADIUS_M),
@@ -387,6 +415,18 @@ class SmartPodDatabase:
             return dict(
                 self._conn.execute("SELECT * FROM orders WHERE id = ?", (cur.lastrowid,)).fetchone()
             )
+
+    def update_order_owner(self, order_id: int, expected_uid: str | None) -> dict[str, Any] | None:
+        norm = str(expected_uid).strip().upper() if expected_uid and str(expected_uid).strip() else None
+        with self._lock:
+            existing = self._conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+            if not existing:
+                return None
+            self._conn.execute(
+                "UPDATE orders SET expected_uid = ? WHERE id = ?", (norm, order_id)
+            )
+            self._conn.commit()
+            return dict(self._conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone())
 
     def activate_order(self, order_id: int) -> dict[str, Any] | None:
         with self._lock:
@@ -429,12 +469,12 @@ class SmartPodDatabase:
             cur = self._conn.execute(
                 """
                 INSERT INTO delivery_events (
-                    order_id, order_code, device_id, event_type, rfid_uid, token_label,
+                    order_id, order_code, device_id, event_type, rfid_uid, expected_uid, token_label,
                     token_valid, latitude, longitude, target_lat, target_lon,
                     distance_m, geofence_radius_m, within_geofence, hdop, satellites,
                     is_gps_lock, gps_mode, device_timestamp, received_at, millis_uptime,
                     decision, alert_code, photo_url, raw_payload
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event.get("order_id"),
@@ -442,6 +482,7 @@ class SmartPodDatabase:
                     event["device_id"],
                     event["event_type"],
                     event["rfid_uid"],
+                    event.get("expected_uid"),
                     event.get("token_label"),
                     int(bool(event["token_valid"])),
                     event["latitude"],

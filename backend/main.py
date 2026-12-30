@@ -62,6 +62,7 @@ class OrderCreate(BaseModel):
     order_code: str = Field(..., min_length=2, max_length=64)
     recipient_name: str = Field(..., min_length=1, max_length=120)
     address: str = Field(..., min_length=1, max_length=240)
+    expected_uid: str | None = Field(default=None, max_length=64)
     target_lat: float = Field(..., ge=-90.0, le=90.0)
     target_lon: float = Field(..., ge=-180.0, le=180.0)
     geofence_radius_m: float = Field(default=DEFAULT_GEOFENCE_RADIUS_M, gt=0.0, le=5000.0)
@@ -73,6 +74,16 @@ class OrderCreate(BaseModel):
     courier_avg_speed_kmh: float = Field(..., gt=0.0, le=120.0)
     package_weight_kg: float = Field(..., gt=0.0, le=100.0)
     is_active: bool = True
+
+
+class OrderOwnerUpdate(BaseModel):
+    expected_uid: str | None = Field(default=None, max_length=64)
+
+
+class ScanQrRequest(BaseModel):
+    qr_payload: str = Field(..., min_length=2, max_length=512)
+    lock_lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    lock_lon: float | None = Field(default=None, ge=-180.0, le=180.0)
 
 
 class OrderTargetUpdate(BaseModel):
@@ -141,6 +152,30 @@ ws_manager = ConnectionManager()
 event_loop: asyncio.AbstractEventLoop | None = None
 
 
+def _extract_order_code(qr_payload: str) -> str:
+    """Parse order code from SMARTPOD:<CODE>, JSON, URL, or raw string."""
+    raw = qr_payload.strip()
+    if raw.startswith("{"):
+        try:
+            obj = json.loads(raw)
+            code = obj.get("order_code") or obj.get("code")
+            if code:
+                return str(code).strip().upper()
+        except json.JSONDecodeError:
+            pass
+    if raw.upper().startswith("SMARTPOD:"):
+        rest = raw[9:].strip()
+        for sep in ("|", "?", " "):
+            if sep in rest:
+                rest = rest.split(sep, 1)[0]
+        return rest.strip().upper()
+    if "/order/" in raw.lower():
+        idx = raw.lower().rfind("/order/")
+        rest = raw[idx + 7 :].strip().strip("/")
+        return rest.split("?", 1)[0].split("/", 1)[0].upper()
+    return raw.upper()
+
+
 def _schedule_broadcast(message: dict[str, Any]) -> None:
     if event_loop is not None and event_loop.is_running():
         asyncio.run_coroutine_threadsafe(ws_manager.broadcast(message), event_loop)
@@ -173,6 +208,9 @@ def process_telemetry_payload(
     token_valid = bool(token and token.get("is_authorized", 0) == 1)
     token_label = token["label"] if token else "Unregistered Token"
 
+    expected_uid = str(order.get("expected_uid") or "").strip().upper() or None
+    recipient_match = True if not expected_uid else (rfid_uid == expected_uid)
+
     arrival_dt = datetime.now(timezone.utc)
     result = evaluate_handover(
         lat=lat,
@@ -183,6 +221,7 @@ def process_telemetry_payload(
         scheduled_deadline_iso=str(order["scheduled_deadline"]),
         arrival_dt_utc=arrival_dt,
         geofence_radius_m=float(order["geofence_radius_m"]),
+        recipient_match=recipient_match,
     )
 
     event_record = db.insert_event(
@@ -192,6 +231,7 @@ def process_telemetry_payload(
             "device_id": str(payload.get("device_id", "ESP8266-POD-NODE-01")),
             "event_type": str(payload.get("event_type", "PROOF_OF_DELIVERY_TAP")),
             "rfid_uid": rfid_uid,
+            "expected_uid": expected_uid,
             "token_label": token_label,
             "token_valid": token_valid,
             "latitude": lat,
@@ -346,6 +386,49 @@ async def create_order(body: OrderCreate) -> dict[str, Any]:
     return created
 
 
+@app.post("/api/orders/scan-qr")
+async def scan_order_qr(body: ScanQrRequest) -> dict[str, Any]:
+    order_code = _extract_order_code(body.qr_payload)
+    order = db.get_order_by_code(order_code)
+    if not order:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Order '{order_code}' tidak ditemukan di sistem.",
+        )
+
+    active_order = db.activate_order(order["id"])
+    geofence_locked = False
+    if body.lock_lat is not None and body.lock_lon is not None:
+        updated = db.update_order_target(
+            order["id"],
+            target_lat=body.lock_lat,
+            target_lon=body.lock_lon,
+        )
+        if updated:
+            active_order = updated
+            geofence_locked = True
+
+    expected_uid = str((active_order or {}).get("expected_uid") or "").strip().upper()
+    expected_token = db.get_token(expected_uid) if expected_uid else None
+
+    await ws_manager.broadcast({"type": "order_changed", "data": db.list_orders()})
+    await ws_manager.broadcast(
+        {
+            "type": "qr_scanned",
+            "data": {
+                "order_code": active_order["order_code"] if active_order else order_code,
+                "expected_uid": expected_uid or None,
+                "geofence_locked_to_courier": geofence_locked,
+            },
+        }
+    )
+    return {
+        "order": active_order,
+        "expected_token": expected_token,
+        "geofence_locked_to_courier": geofence_locked,
+    }
+
+
 @app.post("/api/orders/{order_id}/activate")
 async def activate_order(order_id: int) -> dict[str, Any]:
     activated = db.activate_order(order_id)
@@ -353,6 +436,15 @@ async def activate_order(order_id: int) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Order not found")
     await ws_manager.broadcast({"type": "order_changed", "data": db.list_orders()})
     return activated
+
+
+@app.patch("/api/orders/{order_id}/owner")
+async def update_order_owner(order_id: int, body: OrderOwnerUpdate) -> dict[str, Any]:
+    updated = db.update_order_owner(order_id, body.expected_uid)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Order not found")
+    await ws_manager.broadcast({"type": "order_changed", "data": db.list_orders()})
+    return updated
 
 
 @app.patch("/api/orders/{order_id}/target")
@@ -485,6 +577,7 @@ async def export_events_csv() -> StreamingResponse:
         "device_id",
         "event_type",
         "rfid_uid",
+        "expected_uid",
         "token_label",
         "token_valid",
         "latitude",

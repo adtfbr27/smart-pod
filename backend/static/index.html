@@ -19,28 +19,66 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M12 21s-6-5.35-6-10a6 6 0 1 1 12 0c0 4.65-6 10-6 10Z" />
-        <path d="m9.5 11 1.7 1.7 3.5-3.5" />
-      </svg>
-      <div class="brand-text">
-        <h1>Smart Proof-of-Delivery</h1>
-        <span class="brand-meta mono">WeMos D1 R1 &middot; RC522 &middot; Neo-6M</span>
+    <div class="topbar-main">
+      <div class="brand">
+        <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 21s-6-5.35-6-10a6 6 0 1 1 12 0c0 4.65-6 10-6 10Z" />
+          <path d="m9.5 11 1.7 1.7 3.5-3.5" />
+        </svg>
+        <div class="brand-text">
+          <h1>
+            <span class="title-full">Smart Proof-of-Delivery</span>
+            <span class="title-short">Smart PoD</span>
+          </h1>
+          <span class="brand-meta mono">WeMos D1 R1 &middot; RC522 &middot; Neo-6M</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="btn btn-primary btn-sm" id="btn-open-scanner" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2" />
+            <rect x="7" y="7" width="10" height="10" rx="1" />
+          </svg>
+          <span>Scan QR</span>
+        </button>
+        <button class="btn btn-sm hidden" id="btn-install-pwa" type="button">Install App</button>
+        <a class="btn btn-sm hide-mobile" href="/api/events/export/csv">Export CSV</a>
       </div>
     </div>
 
-    <div class="topbar-right">
+    <div class="topbar-status" aria-label="System connection status">
       <div class="status-pill" id="pill-mqtt"><span class="dot"></span><span>MQTT</span></div>
       <div class="status-pill" id="pill-device"><span class="dot"></span><span>Node: Unknown</span></div>
       <div class="status-pill" id="pill-ws"><span class="dot"></span><span>WS</span></div>
       <span class="active-chip mono" id="pill-order">ORD-2026-001</span>
-      <button class="btn btn-primary btn-sm hidden" id="btn-install-pwa" type="button">Install App</button>
-      <a class="btn btn-sm hide-mobile" href="/api/events/export/csv">Export CSV</a>
     </div>
   </header>
 
-  <main class="shell" data-mobile-view="map">
+  <main class="shell" data-mobile-view="map" data-tools-subtab="tokens">
+    <!-- Active Handover Lock Banner -->
+    <section class="handover-banner mobile-slot-shared" id="handover-banner" aria-label="Active parcel lock status">
+      <div class="hb-main">
+        <div class="hb-label-row">
+          <span class="hb-eyebrow">Active Parcel</span>
+          <span class="badge badge-neutral" id="hb-status-badge">Menunggu tap RFID / e-KTP</span>
+        </div>
+        <div class="hb-title" id="hb-order-title">ORD-2026-001 &middot; Loading...</div>
+        <div class="hb-sub" id="hb-owner-info">Pemilik sah: --</div>
+      </div>
+      <div class="hb-actions">
+        <button class="btn btn-xs" id="btn-active-qr" type="button">QR Resi</button>
+        <button class="btn btn-primary btn-xs" id="btn-banner-scan" type="button">Scan QR</button>
+      </div>
+    </section>
+
+    <!-- Mobile-only segmented switcher for Tokens & ML view -->
+    <div class="mobile-tools-bar" id="mobile-tools-bar" role="tablist" aria-label="Tokens and ML views">
+      <button class="mtool-btn active" data-tools-tab="tokens" type="button">Tokens</button>
+      <button class="mtool-btn" data-tools-tab="predict" type="button">ML Predict</button>
+      <button class="mtool-btn" data-tools-tab="benchmark" type="button">Benchmark</button>
+    </div>
+
     <!-- Unified 4-Cell Metric Strip -->
     <section class="metric-strip mobile-slot-map" aria-label="Handover metrics">
       <div class="metric-cell">
@@ -65,21 +103,22 @@
       </div>
     </section>
 
-    <!-- Row 1: GIS Map + Tabbed Operations Panel (matched 490px height) -->
+    <!-- Row 1: GIS Map + Tabbed Operations Panel -->
     <section class="grid-row row-primary">
       <div class="panel map-panel mobile-slot-map">
-        <div class="panel-bar">
+        <div class="panel-bar map-bar">
           <div class="bar-left">
             <h2>Geofence Map</h2>
             <span class="bar-coord mono" id="map-target-coord">--</span>
           </div>
-          <div class="bar-controls">
+          <div class="bar-controls map-controls">
             <div class="segmented" role="group" aria-label="Map basemap">
               <button class="seg-btn active" data-layer="clean" type="button">Clean</button>
               <button class="seg-btn" data-layer="osm" type="button">OSM</button>
               <button class="seg-btn" data-layer="sat" type="button">Sat</button>
             </div>
             <button class="btn btn-xs" id="btn-center-map" type="button">Center</button>
+            <button class="btn btn-xs" id="btn-my-gps" type="button" title="Move active target to phone GPS">My GPS</button>
             <button class="btn btn-xs" id="btn-toggle-pick" type="button">Pick Target</button>
           </div>
         </div>
@@ -109,7 +148,10 @@
           <div class="tab-pane active" id="tab-orders">
             <div class="pane-head">
               <span class="pane-label">Delivery queue</span>
-              <button class="btn btn-xs" id="btn-toggle-order-form" type="button">+ New</button>
+              <div class="pane-head-actions">
+                <button class="btn btn-xs" id="btn-orders-scan" type="button">Scan QR</button>
+                <button class="btn btn-xs btn-primary" id="btn-toggle-order-form" type="button">+ New</button>
+              </div>
             </div>
 
             <form id="order-form" class="inline-form hidden">
@@ -118,9 +160,16 @@
                 <label>Recipient<input name="recipient_name" placeholder="Name" required /></label>
               </div>
               <label>Address<input name="address" placeholder="Street & district" required /></label>
+              <label>Pemilik Paket (UID RFID / e-KTP)
+                <select name="expected_uid" id="order-owner-select"></select>
+              </label>
+              <div class="form-row-between">
+                <span class="form-hint">Koordinat tujuan geofence</span>
+                <button class="btn btn-xs" id="btn-form-my-gps" type="button">Pakai GPS HP</button>
+              </div>
               <div class="form-grid">
-                <label>Target lat<input name="target_lat" type="number" step="any" value="-6.208800" required /></label>
-                <label>Target lon<input name="target_lon" type="number" step="any" value="106.845600" required /></label>
+                <label>Target lat<input name="target_lat" id="form-target-lat" type="number" step="any" value="-6.208800" required /></label>
+                <label>Target lon<input name="target_lon" id="form-target-lon" type="number" step="any" value="106.845600" required /></label>
               </div>
               <div class="form-grid">
                 <label>Distance (km)<input name="distance_km" type="number" step="0.1" value="8.5" required /></label>
@@ -146,18 +195,28 @@
               </div>
               <label>Deadline offset (minutes from now)<input name="deadline_offset_min" type="number" value="120" required /></label>
               <div class="form-actions">
-                <button class="btn btn-primary btn-xs" type="submit">Save &amp; Activate</button>
+                <button class="btn btn-primary btn-sm full-w" type="submit">Save &amp; Activate</button>
               </div>
             </form>
 
             <div id="orders-list" class="record-list"></div>
+
+            <details class="sim-drawer">
+              <summary>Simulate Tap (Demo / Tanpa Alat)</summary>
+              <div class="sim-grid">
+                <button class="btn btn-xs" data-sim="ontime" type="button">Kartu Putih</button>
+                <button class="btn btn-xs" data-sim="ektp" type="button">e-KTP</button>
+                <button class="btn btn-xs btn-tint-warn" data-sim="geofence" type="button">345 m Out</button>
+                <button class="btn btn-xs btn-tint-danger" data-sim="auth" type="button">Tag Biru</button>
+              </div>
+            </details>
           </div>
 
           <!-- Tab: Tokens -->
           <div class="tab-pane" id="tab-tokens">
             <div class="pane-head">
               <span class="pane-label">Registered RFID credentials</span>
-              <button class="btn btn-xs" id="btn-toggle-token-form" type="button">+ UID</button>
+              <button class="btn btn-xs btn-primary" id="btn-toggle-token-form" type="button">+ UID</button>
             </div>
 
             <form id="token-form" class="inline-form hidden">
@@ -171,7 +230,7 @@
                 </select>
               </label>
               <div class="form-actions">
-                <button class="btn btn-primary btn-xs" type="submit">Save Token</button>
+                <button class="btn btn-primary btn-sm full-w" type="submit">Save Token</button>
               </div>
             </form>
 
@@ -225,20 +284,10 @@
             </div>
           </div>
         </div>
-
-        <div class="ops-footer">
-          <span class="sim-label">Simulate tap</span>
-          <div class="sim-grid">
-            <button class="btn btn-xs" data-sim="ontime" type="button">Kartu Putih</button>
-            <button class="btn btn-xs" data-sim="ektp" type="button">e-KTP</button>
-            <button class="btn btn-xs btn-tint-warn" data-sim="geofence" type="button">345 m Out</button>
-            <button class="btn btn-xs btn-tint-danger" data-sim="auth" type="button">Tag Biru</button>
-          </div>
-        </div>
       </aside>
     </section>
 
-    <!-- Row 2: Handover Audit Log + ML Model Benchmark (balanced columns) -->
+    <!-- Row 2: Handover Audit Log + ML Model Benchmark -->
     <section class="grid-row row-secondary">
       <div class="panel mobile-slot-log">
         <div class="panel-bar">
@@ -252,6 +301,7 @@
           </div>
           <div class="bar-controls">
             <span class="bar-hint">Click a row to focus map</span>
+            <a class="btn btn-xs show-mobile-inline" href="/api/events/export/csv">CSV</a>
             <button class="btn btn-xs btn-danger-outline" id="btn-clear-events" type="button">Clear</button>
           </div>
         </div>
@@ -270,13 +320,17 @@
               </tr>
             </thead>
             <tbody id="events-tbody">
-              <tr class="empty-row"><td colspan="7">No handover events recorded yet. Tap a card on RC522 or use Simulate tap.</td></tr>
+              <tr class="empty-row"><td colspan="7">No handover events recorded yet. Tap a card on RC522 or use Simulate Tap.</td></tr>
             </tbody>
           </table>
         </div>
+
+        <div id="events-mobile-list" class="event-cards-mobile">
+          <div class="mobile-empty">No handover events recorded yet. Tap a card on RC522 or use Simulate Tap.</div>
+        </div>
       </div>
 
-      <div class="panel bench-panel mobile-slot-tools">
+      <div class="panel bench-panel mobile-slot-bench">
         <div class="panel-bar">
           <div class="bar-left">
             <h2>Model Benchmark</h2>
@@ -334,10 +388,61 @@
     </button>
   </nav>
 
+  <!-- Modal: Camera QR Scanner -->
+  <div class="modal-backdrop hidden" id="qr-scanner-modal" role="dialog" aria-modal="true" aria-labelledby="qr-scanner-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="qr-scanner-title">Scan QR Resi Paket</h3>
+        <button class="btn btn-xs" id="btn-close-scanner" type="button">Tutup</button>
+      </div>
+      <div class="modal-body">
+        <div id="qr-reader" class="qr-reader-box"></div>
+        <p class="modal-hint" id="qr-scanner-status">Arahkan kamera belakang ke QR Resi paket.</p>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="chk-scan-lock-gps" />
+          <span>Set target geofence ke GPS HP saya (Mode Uji Lapangan)</span>
+        </label>
+
+        <form id="manual-qr-form" class="manual-qr-form">
+          <input id="manual-qr-input" placeholder="Atau ketik kode: ORD-2026-001" required />
+          <button class="btn btn-primary btn-sm" type="submit">Kunci Order</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Printable QR Resi Label -->
+  <div class="modal-backdrop hidden" id="qr-label-modal" role="dialog" aria-modal="true" aria-labelledby="qr-label-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="qr-label-title">QR Resi Paket</h3>
+        <button class="btn btn-xs" id="btn-close-label" type="button">Tutup</button>
+      </div>
+      <div class="modal-body">
+        <div id="qr-label-card" class="qr-label-card">
+          <div class="qr-label-brand">SMART PROOF-OF-DELIVERY</div>
+          <div id="qr-label-canvas-wrap" class="qr-svg-wrap"></div>
+          <div class="qr-label-code mono" id="qr-label-code">--</div>
+          <div class="qr-label-recipient" id="qr-label-recipient">--</div>
+          <div class="qr-label-addr" id="qr-label-addr">--</div>
+          <div class="qr-label-owner mono" id="qr-label-owner">Pemilik UID: --</div>
+          <div class="qr-label-geo mono" id="qr-label-geo">--</div>
+        </div>
+        <div class="modal-footer-actions">
+          <button class="btn btn-sm" id="btn-download-qr" type="button">Download PNG</button>
+          <button class="btn btn-primary btn-sm" id="btn-print-qr" type="button">Print Label</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <input type="file" id="hidden-photo-input" accept="image/*" capture="environment" class="hidden" />
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

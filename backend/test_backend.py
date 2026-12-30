@@ -49,7 +49,7 @@ def test_pwa_manifest_and_sw(client: TestClient):
     assert m.json()["short_name"] == "Smart PoD"
     sw = client.get("/sw.js")
     assert sw.status_code == 200
-    assert "smart-pod-v1" in sw.text
+    assert "smart-pod-v2" in sw.text
 
 
 def test_dashboard_html_served(client: TestClient):
@@ -64,7 +64,7 @@ def test_four_operational_scenarios(client: TestClient):
     ord_delayed = next(o for o in orders if o["order_code"] == "ORD-2026-002")
     ord_geofence = next(o for o in orders if o["order_code"] == "ORD-2026-003")
 
-    # Scenario 1: On-Time with registered Kartu Putih inside 50m
+    # Scenario 1: On-Time with registered Kartu Putih inside 50m (bound owner of ORD-2026-001)
     s1 = client.post(
         "/api/events/simulate",
         json={
@@ -78,8 +78,8 @@ def test_four_operational_scenarios(client: TestClient):
     assert s1.json()["decision"] == "VERIFIED ON-TIME"
     assert s1.json()["distance_m"] == 0.0
 
-    # Also verify registered 7-byte e-KTP UID (default public-safe SEED_EKTP_UID)
-    ektp = client.post(
+    # Scenario 1b: Wrong Recipient — Siti's authorized e-KTP tapped on Budi's parcel (ORD-2026-001)
+    wrong_owner = client.post(
         "/api/events/simulate",
         json={
             "rfid_uid": "04:A1:B2:C3:D4:E5:00",
@@ -88,14 +88,15 @@ def test_four_operational_scenarios(client: TestClient):
             "order_id": ord_ontime["id"],
         },
     )
-    assert ektp.status_code == 201
-    assert ektp.json()["decision"] == "VERIFIED ON-TIME"
+    assert wrong_owner.status_code == 201
+    assert wrong_owner.json()["decision"] == "REJECTED (WRONG RECIPIENT)"
+    assert wrong_owner.json()["alert_code"] == "ALERT_WRONG_RECIPIENT"
 
-    # Scenario 2: Legitimate Delayed (inside 50m, authorized UID, past deadline)
+    # Scenario 2: Legitimate Delayed (Siti's e-KTP on Siti's delayed parcel ORD-2026-002)
     s2 = client.post(
         "/api/events/simulate",
         json={
-            "rfid_uid": "EB:9E:63:53",
+            "rfid_uid": "04:A1:B2:C3:D4:E5:00",
             "latitude": -6.2088,
             "longitude": 106.8456,
             "order_id": ord_delayed["id"],
@@ -204,4 +205,45 @@ def test_photo_upload_and_csv_export(client: TestClient):
     csv_res = client.get("/api/events/export/csv")
     assert csv_res.status_code == 200
     assert "rfid_uid" in csv_res.text
+    assert "expected_uid" in csv_res.text
     assert "EB:9E:63:53" in csv_res.text
+
+
+def test_qr_scan_and_owner_binding(client: TestClient):
+    # Scan SMARTPOD:<CODE> format
+    scan = client.post("/api/orders/scan-qr", json={"qr_payload": "SMARTPOD:ORD-2026-002"})
+    assert scan.status_code == 200
+    body = scan.json()
+    assert body["order"]["order_code"] == "ORD-2026-002"
+    assert body["order"]["is_active"] == 1
+    assert body["expected_token"]["uid"] == "04:A1:B2:C3:D4:E5:00"
+    assert body["geofence_locked_to_courier"] is False
+
+    # Scan JSON format + optional field-test GPS target lock
+    scan_gps = client.post(
+        "/api/orders/scan-qr",
+        json={
+            "qr_payload": '{"order_code": "ORD-2026-001"}',
+            "lock_lat": -6.400123,
+            "lock_lon": 106.841234,
+        },
+    )
+    assert scan_gps.status_code == 200
+    gps_body = scan_gps.json()
+    assert gps_body["order"]["order_code"] == "ORD-2026-001"
+    assert gps_body["order"]["target_lat"] == pytest.approx(-6.400123)
+    assert gps_body["geofence_locked_to_courier"] is True
+
+    # Unknown QR code returns 404
+    missing = client.post("/api/orders/scan-qr", json={"qr_payload": "SMARTPOD:ORD-NOPE-999"})
+    assert missing.status_code == 404
+
+    # Rebind owner UID and unbind back to Any
+    ord_id = gps_body["order"]["id"]
+    p1 = client.patch(f"/api/orders/{ord_id}/owner", json={"expected_uid": "04:a1:b2:c3:d4:e5:00"})
+    assert p1.status_code == 200
+    assert p1.json()["expected_uid"] == "04:A1:B2:C3:D4:E5:00"
+
+    p2 = client.patch(f"/api/orders/{ord_id}/owner", json={"expected_uid": None})
+    assert p2.status_code == 200
+    assert p2.json()["expected_uid"] is None
