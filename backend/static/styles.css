@@ -1602,7 +1602,7 @@ body {
   }
   .order-btns {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: auto 1fr auto;
     gap: 6px;
   }
   .order-btns .btn {

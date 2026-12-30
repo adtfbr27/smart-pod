@@ -25,6 +25,8 @@ MQTT_TOPIC_TELEMETRY: str = "iot/pod/telemetry"
 MQTT_TOPIC_STATUS: str = "iot/pod/status"
 DISABLE_MQTT: bool = os.getenv("DISABLE_MQTT", "0") == "1"
 SEED_EKTP_UID: str = os.getenv("SEED_EKTP_UID", "04:A1:B2:C3:D4:E5:00").strip().upper()
+SEED_OWNER_NAME: str = os.getenv("SEED_OWNER_NAME", "Budi Santoso").strip() or "Budi Santoso"
+SEED_ORDERS_JSON: str = os.getenv("SEED_ORDERS_JSON", "").strip()
 
 DEFAULT_GEOFENCE_RADIUS_M: float = 50.0
 DELAY_GRACE_MINUTES: int = 5

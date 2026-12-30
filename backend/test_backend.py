@@ -49,7 +49,7 @@ def test_pwa_manifest_and_sw(client: TestClient):
     assert m.json()["short_name"] == "Smart PoD"
     sw = client.get("/sw.js")
     assert sw.status_code == 200
-    assert "smart-pod-v4" in sw.text
+    assert "smart-pod-v5" in sw.text
     assert "no-cache" in sw.headers.get("cache-control", "").lower()
 
 
@@ -57,8 +57,8 @@ def test_dashboard_html_served(client: TestClient):
     res = client.get("/")
     assert res.status_code == 200
     assert "Smart Proof-of-Delivery" in res.text
-    assert "/static/styles.css?v=4" in res.text
-    assert "/static/app.js?v=4" in res.text
+    assert "/static/styles.css?v=5" in res.text
+    assert "/static/app.js?v=5" in res.text
     assert "btn-scan-from-gallery" in res.text
     assert "qr-gallery-input" in res.text
     assert "no-cache" in res.headers.get("cache-control", "").lower()
@@ -253,3 +253,36 @@ def test_qr_scan_and_owner_binding(client: TestClient):
     p2 = client.patch(f"/api/orders/{ord_id}/owner", json={"expected_uid": None})
     assert p2.status_code == 200
     assert p2.json()["expected_uid"] is None
+
+
+def test_order_delete(client: TestClient):
+    created = client.post(
+        "/api/orders",
+        json={
+            "order_code": "ORD-TEMP-DEL",
+            "recipient_name": "Temp User",
+            "address": "Temp Address",
+            "target_lat": -6.2,
+            "target_lon": 106.8,
+            "scheduled_deadline": "2030-01-01T00:00:00+00:00",
+            "distance_km": 3.0,
+            "departure_hour": 10,
+            "is_rush_hour": 0,
+            "weather_code": 0,
+            "courier_avg_speed_kmh": 25.0,
+            "package_weight_kg": 1.0,
+            "is_active": False,
+        },
+    )
+    assert created.status_code == 201
+    oid = created.json()["id"]
+
+    d1 = client.delete(f"/api/orders/{oid}")
+    assert d1.status_code == 200
+    assert d1.json()["deleted"] is True
+
+    d2 = client.delete(f"/api/orders/{oid}")
+    assert d2.status_code == 404
+
+    remaining_codes = [o["order_code"] for o in client.get("/api/orders").json()]
+    assert "ORD-TEMP-DEL" not in remaining_codes

@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from backend.config import DB_PATH, DEFAULT_GEOFENCE_RADIUS_M, SEED_EKTP_UID
+from backend.config import (
+    DB_PATH,
+    DEFAULT_GEOFENCE_RADIUS_M,
+    SEED_EKTP_UID,
+    SEED_ORDERS_JSON,
+    SEED_OWNER_NAME,
+)
 
 
 def utc_now_iso() -> str:
@@ -123,7 +130,7 @@ class SmartPodDatabase:
                     (
                         "EB:9E:63:53",
                         "Kartu Putih (Penerima Sah)",
-                        "Budi Santoso",
+                        SEED_OWNER_NAME,
                         "MIFARE Classic 1K (4-byte)",
                         1,
                         now_iso,
@@ -131,7 +138,7 @@ class SmartPodDatabase:
                     (
                         SEED_EKTP_UID,
                         "e-KTP Penerima Sah",
-                        "Penerima Utama (e-KTP)",
+                        SEED_OWNER_NAME if SEED_OWNER_NAME != "Budi Santoso" else "Penerima Utama (e-KTP)",
                         "ISO/IEC 14443-4 (7-byte)",
                         1,
                         now_iso,
@@ -156,7 +163,52 @@ class SmartPodDatabase:
 
             order_count = self._conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
             if order_count == 0:
-                default_orders = [
+                custom_orders: list[dict[str, Any]] | None = None
+                if SEED_ORDERS_JSON:
+                    try:
+                        parsed = json.loads(SEED_ORDERS_JSON)
+                        if isinstance(parsed, list) and len(parsed) > 0:
+                            custom_orders = []
+                            for idx, raw in enumerate(parsed):
+                                if not isinstance(raw, dict):
+                                    continue
+                                offset_h = float(raw.get("deadline_offset_hours", 48))
+                                custom_orders.append(
+                                    {
+                                        "order_code": str(raw["order_code"]).strip(),
+                                        "recipient_name": str(raw["recipient_name"]).strip(),
+                                        "address": str(raw["address"]).strip(),
+                                        "expected_uid": (
+                                            str(raw["expected_uid"]).strip().upper()
+                                            if raw.get("expected_uid")
+                                            else None
+                                        ),
+                                        "target_lat": float(raw["target_lat"]),
+                                        "target_lon": float(raw["target_lon"]),
+                                        "geofence_radius_m": float(
+                                            raw.get("geofence_radius_m", DEFAULT_GEOFENCE_RADIUS_M)
+                                        ),
+                                        "scheduled_deadline": str(
+                                            raw.get("scheduled_deadline")
+                                            or (now + timedelta(hours=offset_h)).isoformat()
+                                        ),
+                                        "distance_km": float(raw.get("distance_km", 5.0)),
+                                        "departure_hour": int(raw.get("departure_hour", 10)),
+                                        "is_rush_hour": int(raw.get("is_rush_hour", 0)),
+                                        "weather_code": int(raw.get("weather_code", 0)),
+                                        "courier_avg_speed_kmh": float(
+                                            raw.get("courier_avg_speed_kmh", 24.0)
+                                        ),
+                                        "package_weight_kg": float(
+                                            raw.get("package_weight_kg", 1.5)
+                                        ),
+                                        "is_active": int(bool(raw.get("is_active", idx == 0))),
+                                    }
+                                )
+                    except (ValueError, KeyError, TypeError):
+                        custom_orders = None
+
+                default_orders = custom_orders or [
                     {
                         "order_code": "ORD-2026-001",
                         "recipient_name": "Budi Santoso (Skenario 1: On-Time)",
@@ -427,6 +479,24 @@ class SmartPodDatabase:
             )
             self._conn.commit()
             return dict(self._conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone())
+
+    def delete_order(self, order_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
+            if cur.rowcount > 0:
+                active_row = self._conn.execute(
+                    "SELECT id FROM orders WHERE is_active = 1 LIMIT 1"
+                ).fetchone()
+                if not active_row:
+                    first_row = self._conn.execute(
+                        "SELECT id FROM orders ORDER BY id ASC LIMIT 1"
+                    ).fetchone()
+                    if first_row:
+                        self._conn.execute(
+                            "UPDATE orders SET is_active = 1 WHERE id = ?", (first_row["id"],)
+                        )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def activate_order(self, order_id: int) -> dict[str, Any] | None:
         with self._lock:

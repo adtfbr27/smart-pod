@@ -416,6 +416,7 @@ function renderOrders() {
           <button class="btn btn-xs btn-activate ${isActive ? "btn-primary" : ""}" type="button" ${isActive ? "disabled" : ""}>
             ${isActive ? "Active" : "Activate"}
           </button>
+          <button class="btn btn-xs btn-danger-outline btn-del-order" type="button" title="Hapus order">Hapus</button>
         </div>
       </div>
     `;
@@ -435,6 +436,17 @@ function renderOrders() {
     });
 
     card.querySelector(".btn-qr").addEventListener("click", () => openQrLabelModal(order));
+
+    card.querySelector(".btn-del-order").addEventListener("click", async () => {
+      if (!confirm(`Hapus order ${order.order_code}?`)) return;
+      try {
+        await apiJson(`/api/orders/${order.id}`, { method: "DELETE" });
+        showToast(`Order ${order.order_code} dihapus.`);
+        await loadOrders();
+      } catch (err) {
+        showToast(`Gagal hapus order: ${err.message}`);
+      }
+    });
 
     const actBtn = card.querySelector(".btn-activate");
     if (!isActive) {

@@ -470,6 +470,15 @@ async def update_order_target(order_id: int, body: OrderTargetUpdate) -> dict[st
     return updated
 
 
+@app.delete("/api/orders/{order_id}")
+async def remove_order(order_id: int) -> dict[str, Any]:
+    deleted = db.delete_order(order_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Order not found")
+    await ws_manager.broadcast({"type": "order_changed", "data": db.list_orders()})
+    return {"deleted": True, "order_id": order_id}
+
+
 # ---------------------- Tokens ----------------------
 
 
