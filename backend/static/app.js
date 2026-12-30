@@ -797,6 +797,34 @@ async function openQrScannerModal() {
   }
 }
 
+async function scanQrFromGalleryFile(file) {
+  if (!file) return;
+  const statusEl = $("qr-scanner-status");
+  if (typeof window.Html5Qrcode !== "function") {
+    showToast("QR decoder belum siap. Coba refresh halaman.");
+    return;
+  }
+  if (statusEl) statusEl.textContent = "Membaca QR dari gambar galeri...";
+  await stopQrScanner();
+
+  const fileScanner = new window.Html5Qrcode("qr-file-reader");
+  try {
+    const decodedText = await fileScanner.scanFile(file, false);
+    await handleQrPayload(decodedText);
+  } catch {
+    state.qrScanBusy = false;
+    if (statusEl) {
+      statusEl.textContent =
+        "QR tidak terbaca di gambar tersebut. Pastikan gambar QR jelas atau ketik kode order.";
+    }
+    showToast("QR tidak terbaca di gambar galeri.");
+  } finally {
+    try {
+      fileScanner.clear();
+    } catch {}
+  }
+}
+
 /* ---------- Data Loaders ---------- */
 
 async function loadHealth() {
@@ -1012,6 +1040,15 @@ function bindControls() {
     if (!val) return;
     await handleQrPayload(val);
     $("manual-qr-input").value = "";
+  });
+  $("btn-scan-from-gallery").addEventListener("click", () => {
+    $("qr-gallery-input").click();
+  });
+  $("qr-gallery-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await scanQrFromGalleryFile(file);
+    e.target.value = "";
   });
 
   // QR Label modal

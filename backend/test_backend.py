@@ -49,7 +49,7 @@ def test_pwa_manifest_and_sw(client: TestClient):
     assert m.json()["short_name"] == "Smart PoD"
     sw = client.get("/sw.js")
     assert sw.status_code == 200
-    assert "smart-pod-v3" in sw.text
+    assert "smart-pod-v4" in sw.text
     assert "no-cache" in sw.headers.get("cache-control", "").lower()
 
 
@@ -57,8 +57,10 @@ def test_dashboard_html_served(client: TestClient):
     res = client.get("/")
     assert res.status_code == 200
     assert "Smart Proof-of-Delivery" in res.text
-    assert "/static/styles.css?v=3" in res.text
-    assert "/static/app.js?v=3" in res.text
+    assert "/static/styles.css?v=4" in res.text
+    assert "/static/app.js?v=4" in res.text
+    assert "btn-scan-from-gallery" in res.text
+    assert "qr-gallery-input" in res.text
     assert "no-cache" in res.headers.get("cache-control", "").lower()
 
 

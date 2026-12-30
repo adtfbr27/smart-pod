@@ -1,8 +1,8 @@
-const CACHE_NAME = "smart-pod-v3";
+const CACHE_NAME = "smart-pod-v4";
 const APP_SHELL = [
   "/",
-  "/static/styles.css?v=3",
-  "/static/app.js?v=3",
+  "/static/styles.css?v=4",
+  "/static/app.js?v=4",
   "/manifest.json",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
