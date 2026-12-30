@@ -1191,10 +1191,16 @@ async function bootstrap() {
   connectWebSocket();
   setInterval(loadHealth, 10_000);
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js").catch((err) => {
-      console.warn("Service worker registration skipped:", err);
-    });
+    navigator.serviceWorker
+      .register("/sw.js", { updateViaCache: "none" })
+      .then((reg) => reg.update())
+      .catch((err) => {
+        console.warn("Service worker registration skipped:", err);
+      });
   }
 }
 
-bootstrap().catch((err) => console.error("Dashboard bootstrap failed:", err));
+bootstrap().catch((err) => {
+  console.error("Dashboard bootstrap failed:", err);
+  showToast("Init error: " + err.message);
+});

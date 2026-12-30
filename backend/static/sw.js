@@ -1,8 +1,8 @@
-const CACHE_NAME = "smart-pod-v2";
+const CACHE_NAME = "smart-pod-v3";
 const APP_SHELL = [
   "/",
-  "/static/styles.css",
-  "/static/app.js",
+  "/static/styles.css?v=3",
+  "/static/app.js?v=3",
   "/manifest.json",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
@@ -36,7 +36,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   event.respondWith(
-    fetch(req)
+    fetch(new Request(req, { cache: "no-cache" }))
       .then((res) => {
         if (res && res.status === 200) {
           const clone = res.clone();
